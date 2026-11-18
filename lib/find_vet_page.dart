@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
@@ -73,7 +75,12 @@ class _FindVetPageState extends State<FindVetPage> {
     }
     return Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-    ).timeout(const Duration(seconds: 25));
+    ).timeout(
+      const Duration(seconds: 25),
+      onTimeout: () => throw StateError(
+        'Your location is taking too long to respond. Turn on precise location or try again outdoors.',
+      ),
+    );
   }
 
   Future<void> _findNearby() async {
@@ -88,14 +95,13 @@ class _FindVetPageState extends State<FindVetPage> {
       final center = LatLng(position.latitude, position.longitude);
       if (mounted) setState(() => _position = center);
       final query =
-          '[out:json][timeout:25];'
+          '[out:json][timeout:10];'
           '(nwr["amenity"="veterinary"](around:15000,${center.latitude},${center.longitude});'
           'nwr["healthcare"="veterinary"](around:15000,${center.latitude},${center.longitude}););'
-          'out center tags;';
+          'out center tags 100;';
       http.Response? response;
       for (final endpoint in const [
         'https://overpass-api.de/api/interpreter',
-        'https://overpass.kumi.systems/api/interpreter',
         'https://overpass.private.coffee/api/interpreter',
       ]) {
         try {
@@ -108,7 +114,7 @@ class _FindVetPageState extends State<FindVetPage> {
                 },
                 body: {'data': query},
               )
-              .timeout(const Duration(seconds: 18));
+              .timeout(const Duration(seconds: 10));
           if (candidate.statusCode == 200 &&
               candidate.body.trimLeft().startsWith('{')) {
             response = candidate;
@@ -119,8 +125,11 @@ class _FindVetPageState extends State<FindVetPage> {
         }
       }
       if (response == null) {
+        final online = await _hasInternetConnection();
         throw StateError(
-          'OpenStreetMap search servers did not respond. Check your connection and try again.',
+          online
+              ? 'OpenStreetMap search is temporarily busy. Your map is available; try the search again in a moment.'
+              : 'No internet connection. Connect to Wi-Fi or mobile data, then try again.',
         );
       }
       final decoded = jsonDecode(response.body);
@@ -178,12 +187,26 @@ class _FindVetPageState extends State<FindVetPage> {
         }
       });
     } catch (error) {
-      if (mounted)
-        setState(
-          () => _error = error.toString().replaceFirst('Bad state: ', ''),
-        );
+      if (mounted) {
+        final message = error is TimeoutException
+            ? 'Your location is taking too long to respond. Turn on precise location or try again outdoors.'
+            : error.toString().replaceFirst('Bad state: ', '');
+        setState(() => _error = message);
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<bool> _hasInternetConnection() async {
+    if (kIsWeb) return true;
+    try {
+      final response = await http
+          .get(Uri.parse('https://www.cloudflare.com/cdn-cgi/trace'))
+          .timeout(const Duration(seconds: 4));
+      return response.statusCode >= 200 && response.statusCode < 500;
+    } catch (_) {
+      return false;
     }
   }
 

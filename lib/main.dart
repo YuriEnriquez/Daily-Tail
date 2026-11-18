@@ -62,7 +62,7 @@ class AppColors {
 /// Asset paths (must match the files in your assets folders)
 /// ---------------------------------------------------------------
 class Assets {
-  static const logoLight = 'assets/images/Daily Tail.png';
+  static const logoLight = 'assets/images/Daily_Tail-removebg-preview.png';
   static const logoDark = 'assets/images/daily_tail_darkmode-wobg.png';
   static const google = 'assets/icons/gogle.svg';
 }
@@ -2476,7 +2476,7 @@ class _MenuPanel extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(8, 0, 8, 18),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: AppLogo(height: 54, forceDarkModeLogo: true),
+                child: AppLogo(height: 54),
               ),
             ),
             // ---- Your profile (under the logo, above Home) ----
@@ -8024,428 +8024,362 @@ class _BarkSheetState extends State<_BarkSheet> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isFlea = _kind == BarkKind.fleaTick;
+    final surface = isDark ? const Color(0xFF202936) : Colors.white;
+    final subtle = isDark ? const Color(0xFF293444) : const Color(0xFFF5F7FA);
+    final foreground = isDark ? Colors.white : AppColors.ink;
+    final caption = isDark ? const Color(0xFFADB8C6) : AppColors.muted;
+
+    Widget sectionLabel(String title, {String? trailing}) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: TextStyle(fontWeight: FontWeight.w700, color: foreground),
+          ),
+          const Spacer(),
+          if (trailing != null)
+            Text(trailing, style: TextStyle(color: caption, fontSize: 12)),
+        ],
+      ),
+    );
+
+    Widget optionChip(
+      String label,
+      bool selected,
+      VoidCallback onTap,
+    ) => ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => onTap(),
+      labelStyle: TextStyle(
+        color: selected ? foreground : caption,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+      ),
+      selectedColor: isDark
+          ? AppColors.blue.withAlpha(75)
+          : const Color(0xFFDCEFF5),
+      backgroundColor: subtle,
+      side: BorderSide(color: selected ? AppColors.blue : Colors.transparent),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+    );
+
     return Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom,
       ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.existing == null ? 'New reminder' : 'Edit reminder',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: caption.withAlpha(90),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
                 children: [
-                  for (final k in BarkKind.values)
-                    _Pill(
-                      label: barkLabel(k),
-                      selected: _kind == k,
-                      color: barkColor(k).withAlpha(90),
-                      onTap: () => _setKind(k),
+                  Expanded(
+                    child: Text(
+                      widget.existing == null
+                          ? 'New reminder'
+                          : 'Edit reminder',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: foreground,
+                      ),
                     ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'For which pet?',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? const Color(0xFF94A3B8) : AppColors.muted,
-              ),
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final p in appState.pets)
-                    _Pill(
-                      label: p.name,
-                      selected: _pet == p.name,
-                      color: AppColors.blue,
-                      onTap: () => setState(() => _pet = p.name),
-                    ),
+              const SizedBox(height: 14),
+              sectionLabel('Reminder type'),
+              DropdownButtonFormField<BarkKind>(
+                initialValue: _kind,
+                dropdownColor: surface,
+                decoration: _field('Type'),
+                items: [
+                  for (final kind in BarkKind.values)
+                    DropdownMenuItem(value: kind, child: Text(barkLabel(kind))),
                 ],
+                onChanged: (value) {
+                  if (value != null) _setKind(value);
+                },
               ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final i in _ideas)
-                    _Pill(
-                      label: i,
-                      selected: _title.text == i,
-                      color: AppColors.sand,
-                      onTap: () => setState(() {
-                        _title.text = i;
-                        _error = null;
-                      }),
-                    ),
+              const SizedBox(height: 14),
+              sectionLabel('For which pet?'),
+              DropdownButtonFormField<String>(
+                initialValue: appState.pets.any((pet) => pet.name == _pet)
+                    ? _pet
+                    : appState.active.name,
+                dropdownColor: surface,
+                decoration: _field('Pet'),
+                items: [
+                  for (final pet in appState.pets)
+                    DropdownMenuItem(value: pet.name, child: Text(pet.name)),
                 ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _pet = value);
+                },
               ),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _title,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: _field(_titleLabel, error: _error),
-              onChanged: (_) => setState(() => _error = null),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: _pickDate,
-                    child: InputDecorator(
-                      decoration: _field(isFlea ? 'Last treated' : 'Date'),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.event_rounded,
-                            size: 18,
-                            color: isDark ? AppColors.blue : AppColors.muted,
+              const SizedBox(height: 14),
+              if (!isFlea) ...[
+                InkWell(
+                  onTap: _pickTime,
+                  borderRadius: BorderRadius.circular(22),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+                    decoration: BoxDecoration(
+                      color: subtle,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          'RINGS AT',
+                          style: TextStyle(
+                            fontSize: 11,
+                            letterSpacing: 1.2,
+                            fontWeight: FontWeight.w700,
+                            color: caption,
                           ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              fmtDate(_date),
-                              style: TextStyle(
-                                color: isDark ? Colors.white : AppColors.ink,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _time.format(context),
+                          style: TextStyle(
+                            fontSize: 42,
+                            height: 1.15,
+                            fontWeight: FontWeight.w600,
+                            color: foreground,
                           ),
-                        ],
+                        ),
+                        TextButton.icon(
+                          onPressed: _pickDate,
+                          icon: const Icon(
+                            Icons.calendar_today_rounded,
+                            size: 15,
+                          ),
+                          label: Text(fmtDate(_date)),
+                          style: TextButton.styleFrom(
+                            foregroundColor: caption,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ] else ...[
+                InkWell(
+                  onTap: _pickDate,
+                  borderRadius: BorderRadius.circular(16),
+                  child: InputDecorator(
+                    decoration: _field('Last treated'),
+                    child: Text(
+                      fmtDate(_date),
+                      style: TextStyle(
+                        color: foreground,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ),
-                if (!isFlea) ...[
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: _pickTime,
-                      child: InputDecorator(
-                        decoration: _field('Time'),
+                const SizedBox(height: 12),
+              ],
+              if (_ideas.isNotEmpty) ...[
+                sectionLabel('Quick suggestions'),
+                SizedBox(
+                  height: 42,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _ideas.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (context, index) => optionChip(
+                      _ideas[index],
+                      _title.text == _ideas[index],
+                      () => setState(() {
+                        _title.text = _ideas[index];
+                        _error = null;
+                      }),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              TextField(
+                controller: _title,
+                textCapitalization: TextCapitalization.sentences,
+                style: TextStyle(color: foreground),
+                decoration: _field(_titleLabel, error: _error),
+                onChanged: (_) => setState(() => _error = null),
+              ),
+              const SizedBox(height: 16),
+              sectionLabel(isFlea ? 'Next treatment' : 'Repeat'),
+              Wrap(
+                spacing: 6,
+                runSpacing: 2,
+                children: [
+                  for (final option in repeatOptions[_kind]!)
+                    optionChip(
+                      option.$1,
+                      _repeat == option.$2,
+                      () => setState(() => _repeat = option.$2),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 2),
+                title: Text(
+                  'Reminder alert',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: foreground,
+                  ),
+                ),
+                subtitle: Text(
+                  'Get notified when it’s time',
+                  style: TextStyle(color: caption, fontSize: 12),
+                ),
+                value: _alarm,
+                onChanged: (value) => setState(() => _alarm = value),
+              ),
+              if (_alarm) ...[
+                const SizedBox(height: 6),
+                sectionLabel('Alert style'),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 'alarm',
+                      label: Text('Alarm'),
+                      icon: Icon(Icons.alarm_rounded),
+                    ),
+                    ButtonSegment(
+                      value: 'notification',
+                      label: Text('Notification'),
+                      icon: Icon(Icons.notifications_none_rounded),
+                    ),
+                  ],
+                  selected: {_mode},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (values) =>
+                      setState(() => _mode = values.first),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: subtle,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: const Icon(Icons.music_note_rounded),
+                        title: const Text('Sound'),
+                        subtitle: Text(
+                          _sound == 'default'
+                              ? 'Default sound'
+                              : _sound == 'silent'
+                              ? 'Silent'
+                              : 'Phone ringtone',
+                          style: TextStyle(color: caption),
+                        ),
+                        trailing:
+                            !kIsWeb &&
+                                defaultTargetPlatform == TargetPlatform.android
+                            ? TextButton(
+                                onPressed: _chooseSound,
+                                child: const Text('Choose'),
+                              )
+                            : null,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                         child: Row(
                           children: [
-                            Icon(
-                              Icons.schedule_rounded,
-                              size: 18,
-                              color: isDark ? AppColors.blue : AppColors.muted,
+                            optionChip(
+                              'Default',
+                              _sound == 'default',
+                              () => setState(() => _sound = 'default'),
                             ),
                             const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                _time.format(context),
-                                style: TextStyle(
-                                  color: isDark ? Colors.white : AppColors.ink,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
+                            optionChip(
+                              'Silent',
+                              _sound == 'silent',
+                              () => setState(() => _sound = 'silent'),
                             ),
                           ],
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _volume,
+                  dropdownColor: surface,
+                  decoration: _field('Sound level'),
+                  items: const [
+                    DropdownMenuItem(value: 'quiet', child: Text('Quiet')),
+                    DropdownMenuItem(value: 'normal', child: Text('Normal')),
+                    DropdownMenuItem(value: 'loud', child: Text('Loud')),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => _volume = value ?? 'normal'),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'Your phone’s volume and Do Not Disturb settings also affect the sound.',
+                    style: TextStyle(fontSize: 11, color: caption),
+                  ),
+                ),
               ],
-            ),
-            const SizedBox(height: 14),
-            Text(
-              isFlea ? 'Treat again' : 'Repeat',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? const Color(0xFF94A3B8) : AppColors.muted,
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notes,
+                maxLines: 2,
+                textCapitalization: TextCapitalization.sentences,
+                style: TextStyle(color: foreground),
+                decoration: _field('Notes (optional)'),
               ),
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
+              const SizedBox(height: 18),
+              Row(
                 children: [
-                  for (final o in repeatOptions[_kind]!)
-                    _Pill(
-                      label: o.$1,
-                      selected: _repeat == o.$2,
-                      color: barkColor(_kind).withAlpha(90),
-                      onTap: () => setState(() => _repeat = o.$2),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _notes,
-              maxLines: 2,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: _field('Notes (optional)'),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Remind me'),
-              value: _alarm,
-              onChanged: (v) => setState(() => _alarm = v),
-            ),
-            if (_alarm) ...[
-              const Text(
-                'Reminder style',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: Text(
-                      'Alarm',
-                      style: TextStyle(
-                        color: _mode == 'alarm'
-                            ? (isDark ? Colors.white : AppColors.ink)
-                            : (isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : AppColors.muted),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    selected: _mode == 'alarm',
-                    selectedColor: isDark
-                        ? AppColors.blue.withAlpha(60)
-                        : AppColors.blue,
-                    backgroundColor: isDark ? const Color(0xFF242E3B) : null,
-                    side: BorderSide(
-                      color: _mode == 'alarm'
-                          ? AppColors.blue
-                          : (isDark
-                                ? const Color(0xFF334152)
-                                : const Color(0xFFEAF0F4)),
-                    ),
-                    onSelected: (_) => setState(() => _mode = 'alarm'),
-                  ),
-                  ChoiceChip(
-                    label: Text(
-                      'Notification',
-                      style: TextStyle(
-                        color: _mode == 'notification'
-                            ? (isDark ? Colors.white : AppColors.ink)
-                            : (isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : AppColors.muted),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    selected: _mode == 'notification',
-                    selectedColor: isDark
-                        ? AppColors.blue.withAlpha(60)
-                        : AppColors.blue,
-                    backgroundColor: isDark ? const Color(0xFF242E3B) : null,
-                    side: BorderSide(
-                      color: _mode == 'notification'
-                          ? AppColors.blue
-                          : (isDark
-                                ? const Color(0xFF334152)
-                                : const Color(0xFFEAF0F4)),
-                    ),
-                    onSelected: (_) => setState(() => _mode = 'notification'),
-                  ),
-                ],
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Alarm sound'),
-                subtitle: Text(
-                  _sound == 'default'
-                      ? 'System default'
-                      : _sound == 'silent'
-                      ? 'Silent'
-                      : 'Selected phone ringtone',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isDark ? const Color(0xFF94A3B8) : AppColors.muted,
-                  ),
-                ),
-                trailing:
-                    !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-                    ? TextButton.icon(
-                        onPressed: _chooseSound,
-                        icon: const Icon(Icons.music_note_rounded, size: 18),
-                        label: const Text('Choose'),
-                      )
-                    : null,
-              ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: Text(
-                      'Default',
-                      style: TextStyle(
-                        color: _sound == 'default'
-                            ? (isDark ? Colors.white : AppColors.ink)
-                            : (isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : AppColors.muted),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    selected: _sound == 'default',
-                    selectedColor: isDark
-                        ? AppColors.blue.withAlpha(60)
-                        : AppColors.blue,
-                    backgroundColor: isDark ? const Color(0xFF242E3B) : null,
-                    side: BorderSide(
-                      color: _sound == 'default'
-                          ? AppColors.blue
-                          : (isDark
-                                ? const Color(0xFF334152)
-                                : const Color(0xFFEAF0F4)),
-                    ),
-                    onSelected: (_) => setState(() => _sound = 'default'),
-                  ),
-                  ChoiceChip(
-                    label: Text(
-                      'Silent',
-                      style: TextStyle(
-                        color: _sound == 'silent'
-                            ? (isDark ? Colors.white : AppColors.ink)
-                            : (isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : AppColors.muted),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    selected: _sound == 'silent',
-                    selectedColor: isDark
-                        ? AppColors.blue.withAlpha(60)
-                        : AppColors.blue,
-                    backgroundColor: isDark ? const Color(0xFF242E3B) : null,
-                    side: BorderSide(
-                      color: _sound == 'silent'
-                          ? AppColors.blue
-                          : (isDark
-                                ? const Color(0xFF334152)
-                                : const Color(0xFFEAF0F4)),
-                    ),
-                    onSelected: (_) => setState(() => _sound = 'silent'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                value: _volume,
-                dropdownColor: isDark ? const Color(0xFF242E3B) : Colors.white,
-                style: TextStyle(
-                  color: isDark ? Colors.white : AppColors.ink,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 14,
-                ),
-                decoration: _field('Alert intensity'),
-                items: [
-                  DropdownMenuItem(
-                    value: 'quiet',
-                    child: Text(
-                      'Quiet',
-                      style: TextStyle(
-                        color: isDark ? Colors.white : AppColors.ink,
-                      ),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel'),
                     ),
                   ),
-                  DropdownMenuItem(
-                    value: 'normal',
-                    child: Text(
-                      'Normal',
-                      style: TextStyle(
-                        color: isDark ? Colors.white : AppColors.ink,
-                      ),
-                    ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'loud',
-                    child: Text(
-                      'Loud',
-                      style: TextStyle(
-                        color: isDark ? Colors.white : AppColors.ink,
-                      ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _save,
+                      child: const Text('Save reminder'),
                     ),
                   ),
                 ],
-                onChanged: (v) => setState(() => _volume = v ?? 'normal'),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  'Phone volume and Do Not Disturb settings control the actual sound level.',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? const Color(0xFF94A3B8) : AppColors.muted,
-                  ),
-                ),
               ),
             ],
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: isDark ? Colors.white : AppColors.ink,
-                      side: BorderSide(
-                        color: isDark
-                            ? const Color(0xFF334152)
-                            : AppColors.blue,
-                        width: 2,
-                      ),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    child: const Text(
-                      'Cancel',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: _save,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.blue,
-                      foregroundColor: AppColors.ink,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    child: const Text(
-                      'Save',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );
