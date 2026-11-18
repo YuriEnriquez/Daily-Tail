@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "daily-tail-profile-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-17",
+  "observability": { "enabled": true },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "daily-tail-5c9ff"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "daily-tail-profiles",
+      "database_id": "cedc7cda-dd12-4b37-ac6e-c1fe2aa10336",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
