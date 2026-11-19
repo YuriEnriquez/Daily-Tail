@@ -67,7 +67,7 @@ class PetAlarmService : Service() {
         return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText(if (pet == null) "Your pet reminder is ringing" else "It is time for $pet")
+            .setContentText(if (pet == null) "Reminder: $title" else "$pet · $title")
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
@@ -81,7 +81,12 @@ class PetAlarmService : Service() {
         player?.release()
         player = null
         if (sound == "silent") return
-        val uri = if (sound == "default" || sound.isBlank()) {
+        val uri = if (sound.startsWith("custom:")) {
+            val rawName = sound.removePrefix("custom:")
+            val resourceId = resources.getIdentifier(rawName, "raw", packageName)
+            if (resourceId == 0) return
+            Uri.parse("android.resource://$packageName/$resourceId")
+        } else if (sound == "default" || sound.isBlank()) {
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         } else {

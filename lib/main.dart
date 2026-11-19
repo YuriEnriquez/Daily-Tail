@@ -443,6 +443,40 @@ String barkLabel(BarkKind k) => switch (k) {
   BarkKind.grooming => 'Grooming',
 };
 
+const barkifyCustomSounds = <(String, String)>[
+  ('ahhhhhh_', 'Ahhhhhh'),
+  ('alarm_clock', 'Alarm clock'),
+  ('alarm_clock_ring', 'Alarm clock ring'),
+  ('bark_fart', 'Bark sound 1'),
+  ('bark_dog', 'Bark sound 2'),
+  ('cat_laugh', 'Cat laugh'),
+  ('danger_alarm', 'Danger alarm'),
+  ('faaaa', 'Faaaa'),
+  ('feed_me_baby_bird', 'Feed me, baby bird'),
+  ('feed_me', 'Feed me'),
+  ('loud_alarm', 'Loud alarm'),
+  ('meme_alarm', 'Meme alarm'),
+  ('meow', 'Meow'),
+  ('oiia_oiia_cat', 'Oiia cat'),
+  ('spongebob_gross_sound', 'SpongeBob sound'),
+  ('superloud_alarm', 'Super loud alarm'),
+  ('tactical_nuke', 'Tactical alarm'),
+  ('the_purge', 'The Purge'),
+  ('theyre_eating_the_dog', 'They’re eating the dog'),
+];
+
+String barkifySoundLabel(String value) {
+  if (value == 'default') return 'Default sound';
+  if (value == 'silent') return 'Silent';
+  if (value.startsWith('custom:')) {
+    for (final sound in barkifyCustomSounds) {
+      if (sound.$1 == value.substring(7)) return sound.$2;
+    }
+    return 'Custom alarm sound';
+  }
+  return 'Phone ringtone';
+}
+
 IconData barkIcon(BarkKind k) => switch (k) {
   BarkKind.activity => Icons.directions_walk_rounded,
   BarkKind.feeding => Icons.restaurant_rounded,
@@ -717,6 +751,9 @@ class AppState extends ChangeNotifier {
   bool remindActivities = true;
   bool remindBirthdays = true;
   String weightUnit = 'kg';
+  String defaultReminderMode = 'alarm';
+  String defaultAlertVolume = 'normal';
+  String defaultAlertSound = 'default';
   String trustedVetName = '';
   String trustedVetPhone = '';
 
@@ -861,6 +898,9 @@ class AppState extends ChangeNotifier {
       trustedVetPhone = prefs['trustedVetPhone'] as String? ?? '';
       darkMode = prefs['darkMode'] == true || prefs['darkMode'] == 1;
       weightUnit = prefs['weightUnit'] as String? ?? weightUnit;
+      defaultReminderMode = prefs['defaultReminderMode'] as String? ?? defaultReminderMode;
+      defaultAlertVolume = prefs['defaultAlertVolume'] as String? ?? defaultAlertVolume;
+      defaultAlertSound = prefs['defaultAlertSound'] as String? ?? defaultAlertSound;
     }
     accountDataLoaded = true;
     activeIndex = pets.isEmpty
@@ -961,6 +1001,9 @@ class AppState extends ChangeNotifier {
         'trustedVetPhone': trustedVetPhone,
         'darkMode': darkMode,
         'weightUnit': weightUnit,
+        'defaultReminderMode': defaultReminderMode,
+        'defaultAlertVolume': defaultAlertVolume,
+        'defaultAlertSound': defaultAlertSound,
       },
     };
     try {
@@ -6374,11 +6417,70 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ]),
+            _SettingsGroup('Reminder defaults', [
+              ListTile(
+                title: const Text('Default alert style'),
+                subtitle: const Text('Used for new Barkify reminders'),
+                trailing: DropdownButton<String>(
+                  value: appState.defaultReminderMode,
+                  items: const [
+                    DropdownMenuItem(value: 'alarm', child: Text('Alarm')),
+                    DropdownMenuItem(value: 'notification', child: Text('Notification')),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    appState.defaultReminderMode = value;
+                    appState.changed();
+                    appState.persistAccountData();
+                  },
+                ),
+              ),
+              ListTile(
+                title: const Text('Default alarm sound'),
+                subtitle: Text(barkifySoundLabel(appState.defaultAlertSound)),
+                trailing: DropdownButton<String>(
+                  value: appState.defaultAlertSound,
+                  items: [
+                    const DropdownMenuItem(value: 'default', child: Text('Default')),
+                    const DropdownMenuItem(value: 'silent', child: Text('Silent')),
+                    if (appState.defaultAlertSound != 'default' &&
+                        appState.defaultAlertSound != 'silent' &&
+                        !barkifyCustomSounds.any((sound) => appState.defaultAlertSound == 'custom:${sound.$1}'))
+                      DropdownMenuItem(value: appState.defaultAlertSound, child: const Text('Phone ringtone')),
+                    for (final sound in barkifyCustomSounds)
+                      DropdownMenuItem(value: 'custom:${sound.$1}', child: Text(sound.$2)),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    appState.defaultAlertSound = value;
+                    appState.changed();
+                    appState.persistAccountData();
+                  },
+                ),
+              ),
+              ListTile(
+                title: const Text('Default sound level'),
+                trailing: DropdownButton<String>(
+                  value: appState.defaultAlertVolume,
+                  items: const [
+                    DropdownMenuItem(value: 'quiet', child: Text('Quiet')),
+                    DropdownMenuItem(value: 'normal', child: Text('Normal')),
+                    DropdownMenuItem(value: 'loud', child: Text('Loud')),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    appState.defaultAlertVolume = value;
+                    appState.changed();
+                    appState.persistAccountData();
+                  },
+                ),
+              ),
+            ]),
             const _SettingsGroup('About', [
               ListTile(
                 leading: Icon(Icons.info_outline_rounded),
                 title: Text('Daily Tail'),
-                subtitle: Text('Version 1.0.2'),
+                subtitle: Text('Version 1.0.3'),
               ),
             ]),
           ],
@@ -7803,9 +7905,9 @@ class _BarkSheetState extends State<_BarkSheet> {
   late TimeOfDay _time = _defaultTime(widget.kind);
   late int _repeat = repeatOptions[widget.kind]!.first.$2;
   bool _alarm = true;
-  String _mode = 'alarm';
-  String _sound = 'default';
-  String _volume = 'normal';
+  late String _mode = appState.defaultReminderMode;
+  late String _sound = appState.defaultAlertSound;
+  late String _volume = appState.defaultAlertVolume;
   String? _error;
 
   @override
@@ -8293,14 +8395,7 @@ class _BarkSheetState extends State<_BarkSheet> {
                       ListTile(
                         leading: const Icon(Icons.music_note_rounded),
                         title: const Text('Sound'),
-                        subtitle: Text(
-                          _sound == 'default'
-                              ? 'Default sound'
-                              : _sound == 'silent'
-                              ? 'Silent'
-                              : 'Phone ringtone',
-                          style: TextStyle(color: caption),
-                        ),
+                        subtitle: Text(barkifySoundLabel(_sound), style: TextStyle(color: caption)),
                         trailing:
                             !kIsWeb &&
                                 defaultTargetPlatform == TargetPlatform.android
@@ -8311,21 +8406,25 @@ class _BarkSheetState extends State<_BarkSheet> {
                             : null,
                       ),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                        child: Row(
-                          children: [
-                            optionChip(
-                              'Default',
-                              _sound == 'default',
-                              () => setState(() => _sound = 'default'),
-                            ),
-                            const SizedBox(width: 8),
-                            optionChip(
-                              'Silent',
-                              _sound == 'silent',
-                              () => setState(() => _sound = 'silent'),
-                            ),
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _sound,
+                          dropdownColor: surface,
+                          decoration: _field('Choose an alarm sound'),
+                          items: [
+                            const DropdownMenuItem(value: 'default', child: Text('Default sound')),
+                            const DropdownMenuItem(value: 'silent', child: Text('Silent')),
+                            if (_sound != 'default' &&
+                                _sound != 'silent' &&
+                                !barkifyCustomSounds.any((sound) => _sound == 'custom:${sound.$1}'))
+                              DropdownMenuItem(value: _sound, child: const Text('Phone ringtone')),
+                            for (final sound in barkifyCustomSounds)
+                              DropdownMenuItem(
+                                value: 'custom:${sound.$1}',
+                                child: Text(sound.$2),
+                              ),
                           ],
+                          onChanged: (value) => setState(() => _sound = value ?? 'default'),
                         ),
                       ),
                     ],

@@ -1,15 +1,14 @@
-import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
+import 'navigation_launcher.dart';
+import 'nearby_places_api.dart';
 
 class VetClinic {
   final String id;
@@ -21,6 +20,7 @@ class VetClinic {
   final String? phone;
   final String? website;
   final String? openingHours;
+  final bool emergencyVet;
 
   const VetClinic({
     required this.id,
@@ -32,9 +32,9 @@ class VetClinic {
     this.phone,
     this.website,
     this.openingHours,
+    this.emergencyVet = false,
   });
 }
-
 class FindVetPage extends StatefulWidget {
   const FindVetPage({super.key});
 
@@ -45,6 +45,7 @@ class FindVetPage extends StatefulWidget {
 class _FindVetPageState extends State<FindVetPage> {
   final _search = TextEditingController();
   final _mapController = MapController();
+  final _placesApi = NearbyPlacesApi();
   final List<VetClinic> _clinics = [];
   LatLng? _position;
   VetClinic? _selected;
@@ -53,9 +54,18 @@ class _FindVetPageState extends State<FindVetPage> {
   int _mode = 0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _findNearby();
+    });
+  }
+
+  @override
   void dispose() {
     _search.dispose();
     _mapController.dispose();
+    _placesApi.close();
     super.dispose();
   }
 
@@ -94,102 +104,39 @@ class _FindVetPageState extends State<FindVetPage> {
       final position = await _getPosition();
       final center = LatLng(position.latitude, position.longitude);
       if (mounted) setState(() => _position = center);
-      final query =
-          '[out:json][timeout:10];'
-          '(nwr["amenity"="veterinary"](around:15000,${center.latitude},${center.longitude});'
-          'nwr["healthcare"="veterinary"](around:15000,${center.latitude},${center.longitude}););'
-          'out center tags 100;';
-      http.Response? response;
-      for (final endpoint in const [
-        'https://overpass-api.de/api/interpreter',
-        'https://overpass.private.coffee/api/interpreter',
-      ]) {
-        try {
-          final candidate = await http
-              .post(
-                Uri.parse(endpoint),
-                headers: const {
-                  'Content-Type': 'application/x-www-form-urlencoded',
-                  'Accept': 'application/json',
-                },
-                body: {'data': query},
-              )
-              .timeout(const Duration(seconds: 10));
-          if (candidate.statusCode == 200 &&
-              candidate.body.trimLeft().startsWith('{')) {
-            response = candidate;
-            break;
-          }
-        } catch (_) {
-          // Overpass servers are community hosted and can be temporarily busy.
-        }
-      }
-      if (response == null) {
-        final online = await _hasInternetConnection();
-        throw StateError(
-          online
-              ? 'OpenStreetMap search is temporarily busy. Your map is available; try the search again in a moment.'
-              : 'No internet connection. Connect to Wi-Fi or mobile data, then try again.',
-        );
-      }
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Invalid OpenStreetMap search response.');
-      }
-      final elements = (decoded['elements'] as List? ?? []);
-      final found = <VetClinic>[];
-      for (final raw in elements.whereType<Map<String, dynamic>>()) {
-        final tags = Map<String, dynamic>.from(raw['tags'] as Map? ?? {});
-        final lat = (raw['lat'] ?? (raw['center'] as Map?)?['lat']) as num?;
-        final lon = (raw['lon'] ?? (raw['center'] as Map?)?['lon']) as num?;
-        if (lat == null || lon == null) continue;
-        final name = (tags['name'] ?? tags['brand'] ?? 'Veterinary clinic')
-            .toString();
-        final address = _addressFrom(tags);
-        final distance =
-            Geolocator.distanceBetween(
-              center.latitude,
-              center.longitude,
-              lat.toDouble(),
-              lon.toDouble(),
-            ) /
-            1000;
-        found.add(
-          VetClinic(
-            id: '${raw['type']}/${raw['id']}',
-            name: name,
-            address: address,
-            latitude: lat.toDouble(),
-            longitude: lon.toDouble(),
-            distanceKm: distance,
-            phone: _firstTag(tags, const [
-              'contact:phone',
-              'phone',
-              'contact:mobile',
-              'mobile',
-            ]),
-            website: _firstTag(tags, const [
-              'contact:website',
-              'website',
-              'url',
-            ]),
-            openingHours: _firstTag(tags, const ['opening_hours']),
-          ),
-        );
-      }
-      found.sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
+      final saved = await _placesApi.loadCustomVets(
+        latitude: center.latitude,
+        longitude: center.longitude,
+      );
+      final clinics = saved
+          .map(
+            (place) => VetClinic(
+              id: place.id,
+              name: place.name,
+              address: place.address.isEmpty ? 'Address not listed' : place.address,
+              latitude: place.latitude,
+              longitude: place.longitude,
+              distanceKm: place.distanceKm,
+              phone: place.phone,
+              website: place.website,
+              openingHours: place.openingHours,
+              emergencyVet: place.emergencyVet,
+            ),
+          )
+          .toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
       if (!mounted) return;
       setState(() {
-        _clinics.addAll(found);
-        _selected = found.isEmpty ? null : found.first;
-        if (found.isEmpty) {
-          _error = 'No mapped vet clinics were found within 15 km. You can search or try again later.';
+        _clinics.addAll(clinics);
+        _selected = clinics.isEmpty ? null : clinics.first;
+        if (clinics.isEmpty) {
+          _error = 'No custom vet listings were found within 15 km.';
         }
       });
     } catch (error) {
       if (mounted) {
         final message = error is TimeoutException
-            ? 'Your location is taking too long to respond. Turn on precise location or try again outdoors.'
+            ? 'The vet list took too long to load. Check your connection and try again.'
             : error.toString().replaceFirst('Bad state: ', '');
         setState(() => _error = message);
       }
@@ -198,50 +145,18 @@ class _FindVetPageState extends State<FindVetPage> {
     }
   }
 
-  Future<bool> _hasInternetConnection() async {
-    if (kIsWeb) return true;
-    try {
-      final response = await http
-          .get(Uri.parse('https://www.cloudflare.com/cdn-cgi/trace'))
-          .timeout(const Duration(seconds: 4));
-      return response.statusCode >= 200 && response.statusCode < 500;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static String? _firstTag(Map<String, dynamic> tags, List<String> keys) {
-    for (final key in keys) {
-      final value = tags[key]?.toString().trim();
-      if (value != null && value.isNotEmpty) return value;
-    }
-    return null;
-  }
-
-  static String _addressFrom(Map<String, dynamic> tags) {
-    final full = _firstTag(tags, const ['addr:full']);
-    if (full != null) return full;
-    final parts = [
-      _firstTag(tags, const ['addr:housenumber']),
-      _firstTag(tags, const ['addr:street']),
-      _firstTag(tags, const ['addr:suburb', 'addr:district']),
-      _firstTag(tags, const ['addr:city', 'addr:town', 'addr:municipality']),
-    ].whereType<String>().where((value) => value.isNotEmpty).toList();
-    return parts.isEmpty ? 'Address not listed' : parts.join(', ');
-  }
-
   List<VetClinic> get _visibleClinics {
     final query = _search.text.trim().toLowerCase();
-    if (query.isEmpty) return _clinics;
     return _clinics
         .where(
           (clinic) =>
+              query.isEmpty ||
               clinic.name.toLowerCase().contains(query) ||
               clinic.address.toLowerCase().contains(query),
         )
-        .toList();
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   }
-
   Future<void> _call(VetClinic clinic) async {
     final phone = clinic.phone;
     if (phone == null) return;
@@ -249,8 +164,9 @@ class _FindVetPageState extends State<FindVetPage> {
       scheme: 'tel',
       path: phone.replaceAll(RegExp(r'[^\d+]'), ''),
     );
-    if (!await launchUrl(uri) && mounted)
+    if (!await launchUrl(uri) && mounted) {
       showToast(context, 'Could not open the phone app.');
+    }
   }
 
   Future<void> _openWebsite(VetClinic clinic) async {
@@ -263,6 +179,17 @@ class _FindVetPageState extends State<FindVetPage> {
         await launchUrl(uri, mode: LaunchMode.externalApplication))
       return;
     if (mounted) showToast(context, 'Could not open this website.');
+  }
+
+  Future<void> _directions(VetClinic clinic) async {
+    final origin = _position;
+    await showNavigationChoices(
+      context: context,
+      latitude: clinic.latitude,
+      longitude: clinic.longitude,
+      originLatitude: origin?.latitude,
+      originLongitude: origin?.longitude,
+    );
   }
 
   void _select(VetClinic clinic) {
@@ -361,7 +288,9 @@ class _FindVetPageState extends State<FindVetPage> {
       options: MapOptions(initialCenter: center, initialZoom: 13),
       children: [
         TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          urlTemplate:
+              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+          subdomains: const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.example.daily_tail',
           maxZoom: 19,
         ),
@@ -403,15 +332,28 @@ class _FindVetPageState extends State<FindVetPage> {
                 Uri.parse('https://www.openstreetmap.org/copyright'),
               ),
             ),
+            TextSourceAttribution(
+              '© CARTO',
+              onTap: () => launchUrl(Uri.parse('https://carto.com/attributions')),
+            ),
           ],
         ),
         if (_selected != null)
           Align(
             alignment: Alignment.bottomCenter,
-            child: _VetCard(
-              clinic: _selected!,
-              onCall: () => _call(_selected!),
-              onWebsite: () => _openWebsite(_selected!),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 190),
+                child: SingleChildScrollView(
+                  child: _VetCard(
+                    clinic: _selected!,
+                    onCall: () => _call(_selected!),
+                    onWebsite: () => _openWebsite(_selected!),
+                  onDirections: () => _directions(_selected!),
+                  ),
+                ),
+              ),
             ),
           ),
       ],
@@ -421,17 +363,17 @@ class _FindVetPageState extends State<FindVetPage> {
   Widget _buildList(List<VetClinic> clinics) {
     if (clinics.isEmpty)
       return _emptyState(_error ?? 'Find nearby vets to see matching clinics.');
-    return ListView.builder(
-      padding: const EdgeInsets.all(14),
-      itemCount: clinics.length,
-      itemBuilder: (context, index) {
-        final clinic = clinics[index];
-        return _VetCard(
-          clinic: clinic,
-          onCall: () => _call(clinic),
-          onWebsite: () => _openWebsite(clinic),
-        );
-      },
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 16),
+      children: [
+        for (final clinic in clinics)
+          _VetCard(
+            clinic: clinic,
+            onCall: () => _call(clinic),
+            onWebsite: () => _openWebsite(clinic),
+            onDirections: () => _directions(clinic),
+          ),
+      ],
     );
   }
 
@@ -458,10 +400,12 @@ class _VetCard extends StatelessWidget {
   final VetClinic clinic;
   final VoidCallback onCall;
   final VoidCallback onWebsite;
+  final VoidCallback onDirections;
   const _VetCard({
     required this.clinic,
     required this.onCall,
     required this.onWebsite,
+    required this.onDirections,
   });
 
   @override
@@ -476,6 +420,14 @@ class _VetCard extends StatelessWidget {
             clinic.name,
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
           ),
+          if (clinic.emergencyVet) ...[
+            const SizedBox(height: 5),
+            const Chip(
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(Icons.emergency_rounded, size: 17),
+              label: Text('Emergency veterinary service'),
+            ),
+          ],
           const SizedBox(height: 5),
           Text(
             '${clinic.distanceKm.toStringAsFixed(1)} km away · ${clinic.address}',
@@ -498,7 +450,13 @@ class _VetCard extends StatelessWidget {
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
+            runSpacing: 4,
             children: [
+              OutlinedButton.icon(
+                onPressed: onDirections,
+                icon: const Icon(Icons.directions_rounded),
+                label: const Text('Directions'),
+              ),
               if (clinic.phone != null)
                 OutlinedButton.icon(
                   onPressed: onCall,

@@ -10,6 +10,8 @@ import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
+import 'navigation_launcher.dart';
+import 'nearby_places_api.dart';
 
 /// ---------------------------------------------------------------
 /// Activity page with live OpenStreetMap places and GPS tracking.
@@ -142,19 +144,6 @@ class _ActivityPageState extends State<ActivityPage>
     );
     appState.addEvent(newEvent);
 
-    // Sync into Barkify as an Activity reminder!
-    final barkActivity = BarkItem(
-      kind: BarkKind.activity,
-      title: 'Daily walk (${mins > 0 ? mins : 20}m)',
-      pet: pet.name,
-      due: now.add(const Duration(days: 1)),
-      repeatDays: 1,
-      notes:
-          'GPS route recorded: $dist km, $_stepsWalked steps, ${calories == null ? 'add pet weight for calorie estimate' : 'about $calories kcal estimated'}.',
-      lastDone: now,
-    );
-    appState.addBark(barkActivity);
-
     setState(() {
       _isWalking = false;
       _secondsWalked = 0;
@@ -202,18 +191,7 @@ class _ActivityPageState extends State<ActivityPage>
     if (r != null && mounted) {
       appState.addEvent(r);
 
-      // Add to Barkify Activity reminders as requested!
-      final barkActivity = BarkItem(
-        kind: BarkKind.activity,
-        title: r.title,
-        pet: r.pet ?? pet.name,
-        due: r.date,
-        repeatDays: 1,
-        notes: 'Scheduled in Activity tab',
-      );
-      appState.addBark(barkActivity);
-
-      showToast(context, 'Activity scheduled & synced to Barkify!');
+      showToast(context, 'Activity added to your calendar.');
     }
   }
 
@@ -336,10 +314,10 @@ class _ActivityPageState extends State<ActivityPage>
             child: ListenableBuilder(
               listenable: appState,
               builder: (context, _) => switch (_viewTab) {
-                0 => _buildMapAndPlaces(isDark),
+                0 => _buildMapAndPlaces(),
                 1 => _buildWalkTracker(appState.active, isDark),
                 2 => _buildUpcomingActivities(appState.active, isDark),
-                _ => _buildMapAndPlaces(isDark),
+                _ => _buildMapAndPlaces(),
               },
             ),
           ),
@@ -351,60 +329,7 @@ class _ActivityPageState extends State<ActivityPage>
   /// -------------------------------------------------------------
   /// TAB 0: In-App Map & Nearby Places
   /// -------------------------------------------------------------
-  Widget _buildMapAndPlaces(bool isDark) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 82,
-              height: 82,
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF202A36) : AppColors.blueSoft,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.park_outlined,
-                size: 42,
-                color: isDark ? const Color(0xFFCBD5E1) : AppColors.goalDot,
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'Explore nearby places',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: isDark ? Colors.white : AppColors.ink,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Find real parks, dog parks, and trails from OpenStreetMap around your current location.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                height: 1.4,
-                color: isDark ? const Color(0xFFB6C2D0) : AppColors.muted,
-              ),
-            ),
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => const NearbyPetPlacesPage(),
-                ),
-              ),
-              icon: const Icon(Icons.my_location_rounded),
-              label: const Text('Find places within 15 km'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget _buildMapAndPlaces() => const NearbyPetPlacesPage(embedded: true);
 
   Widget _buildWalkTracker(Pet pet, bool isDark) {
     return ListView(
@@ -465,12 +390,7 @@ class _ActivityPageState extends State<ActivityPage>
               ),
             ),
             trailing: FilledButton(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => const NearbyPetPlacesPage(),
-                ),
-              ),
+              onPressed: () => setState(() => _viewTab = 0),
               style: FilledButton.styleFrom(
                 backgroundColor: AppColors.blue,
                 foregroundColor: AppColors.ink,
@@ -840,7 +760,7 @@ class _ActivityPageState extends State<ActivityPage>
         final now = DateTime.now();
         final event = CalEvent(
           now,
-          '$label with ${pet.name}',
+          '$label with ${pet.name} · $mins min',
           EventKind.activity,
           fmtTime(context, now),
           pet: pet.name,
@@ -848,25 +768,13 @@ class _ActivityPageState extends State<ActivityPage>
         );
         appState.addEvent(event);
 
-        // Sync to Barkify
-        final bark = BarkItem(
-          kind: BarkKind.activity,
-          title: '$label with ${pet.name}',
-          pet: pet.name,
-          due: now.add(const Duration(days: 1)),
-          repeatDays: 1,
-          notes: 'Quick logged $mins minutes activity.',
-          lastDone: now,
-        );
-        appState.addBark(bark);
-
-        showToast(context, 'Logged $mins mins and synced to Barkify!');
+        showToast(context, 'Logged $mins minutes of activity.');
       },
     );
   }
 
   /// -------------------------------------------------------------
-  /// TAB 2: Upcoming Outings & Synced to Barkify
+  /// TAB 2: Upcoming Outings
   /// -------------------------------------------------------------
   Widget _buildUpcomingActivities(Pet pet, bool isDark) {
     final events = appState
@@ -900,7 +808,7 @@ class _ActivityPageState extends State<ActivityPage>
           child: Row(
             children: [
               const Icon(
-                Icons.sync_rounded,
+                Icons.event_available_rounded,
                 color: AppColors.goalDot,
                 size: 26,
               ),
@@ -910,7 +818,7 @@ class _ActivityPageState extends State<ActivityPage>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Auto-Synced to Barkify',
+                      'Planned activities',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 14,
@@ -919,7 +827,7 @@ class _ActivityPageState extends State<ActivityPage>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'All activities and walks planned here are automatically registered in Barkify reminders.',
+                      'Activity plans and completed walks stay in your activity calendar. Set reminders separately in Barkify if you want an alert.',
                       style: TextStyle(
                         fontSize: 12,
                         height: 1.3,
@@ -1003,6 +911,7 @@ class _LiveActivityPlace {
   final LatLng point;
   final String address;
   final double distanceKm;
+  final bool isCustom;
   const _LiveActivityPlace({
     required this.id,
     required this.name,
@@ -1010,11 +919,13 @@ class _LiveActivityPlace {
     required this.point,
     required this.address,
     required this.distanceKm,
+    this.isCustom = false,
   });
 }
 
 class NearbyPetPlacesPage extends StatefulWidget {
-  const NearbyPetPlacesPage({super.key});
+  final bool embedded;
+  const NearbyPetPlacesPage({super.key, this.embedded = false});
   @override
   State<NearbyPetPlacesPage> createState() => _NearbyPetPlacesPageState();
 }
@@ -1022,6 +933,7 @@ class NearbyPetPlacesPage extends StatefulWidget {
 class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
   final _search = TextEditingController();
   final _mapController = MapController();
+  final _placesApi = NearbyPlacesApi();
   LatLng? _center;
   List<_LiveActivityPlace> _places = [];
   String? _selectedId;
@@ -1030,9 +942,16 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
   int _mode = 0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
   void dispose() {
     _search.dispose();
     _mapController.dispose();
+    _placesApi.close();
     super.dispose();
   }
 
@@ -1082,12 +1001,16 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
     final query =
         '[out:json][timeout:10];('
         'nwr["leisure"="dog_park"](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["leisure"="park"](around:$radius,${center.latitude},${center.longitude});'
+        'nwr["amenity"="cafe"]["dog"~"yes|designated|permissive|leashed",i](around:$radius,${center.latitude},${center.longitude});'
+        'nwr["amenity"="cafe"]["pets"~"yes|allowed|leashed",i](around:$radius,${center.latitude},${center.longitude});'
+        'nwr["amenity"="cafe"]["name"~"pet|paw|dog|cat",i](around:$radius,${center.latitude},${center.longitude});'
         'nwr["highway"="trailhead"](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["route"="hiking"](around:$radius,${center.latitude},${center.longitude});'
+        'nwr["route"~"hiking|foot|dog_walking",i](around:$radius,${center.latitude},${center.longitude});'
         ');out center tags 100;';
     for (final endpoint in const [
       'https://overpass-api.de/api/interpreter',
+      'https://overpass.nchc.org.tw/api/interpreter',
+      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
       'https://overpass.private.coffee/api/interpreter',
     ]) {
       try {
@@ -1134,8 +1057,88 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
     try {
       final center = await _getLocation();
       if (mounted) setState(() => _center = center);
+
+      // Prefer the preloaded D1 places so the map opens quickly even while
+      // public Overpass servers are busy. Live search remains the fallback.
+      try {
+        final cached = await _placesApi.load(
+          latitude: center.latitude,
+          longitude: center.longitude,
+          categories: const ['dog_park', 'pet_cafe', 'trail'],
+        );
+        if (cached.isNotEmpty) {
+          final saved = cached
+              .map(
+                (place) => _LiveActivityPlace(
+                  id: place.id,
+                  name: place.name,
+                  kind: switch (place.category) {
+                    'dog_park' => 'Dog park',
+                    'pet_cafe' => 'Pet-friendly cafe',
+                    _ => 'Walking trail',
+                  },
+                  point: LatLng(place.latitude, place.longitude),
+                  address: place.address.isEmpty
+                      ? 'Address not listed'
+                      : place.address,
+                  distanceKm: place.distanceKm,
+                  isCustom: place.source == 'custom',
+                ),
+              )
+              .toList();
+          if (!mounted) return;
+          setState(() {
+            _center = center;
+            _places = saved;
+            _selectedId = saved.first.id;
+            _error = null;
+          });
+          return;
+        }
+      } catch (_) {
+        // Try live OpenStreetMap search if the saved cache is unavailable.
+      }
+
       final response = await _fetchPlaces(center);
       if (response == null) {
+        try {
+          final cached = await _placesApi.load(
+            latitude: center.latitude,
+            longitude: center.longitude,
+            categories: const ['dog_park', 'pet_cafe', 'trail'],
+          );
+          if (cached.isNotEmpty) {
+            final saved = cached
+                .map(
+                  (place) => _LiveActivityPlace(
+                    id: place.id,
+                    name: place.name,
+                    kind: switch (place.category) {
+                      'dog_park' => 'Dog park',
+                      'pet_cafe' => 'Pet-friendly cafe',
+                      _ => 'Walking trail',
+                    },
+                    point: LatLng(place.latitude, place.longitude),
+                    address: place.address.isEmpty
+                        ? 'Address not listed'
+                        : place.address,
+                    distanceKm: place.distanceKm,
+                    isCustom: place.source == 'custom',
+                  ),
+                )
+                .toList();
+            if (!mounted) return;
+            setState(() {
+              _center = center;
+              _places = saved;
+              _selectedId = saved.first.id;
+              _error = null;
+            });
+            return;
+          }
+        } catch (_) {
+          // Continue to the network-status message if the saved cache is unavailable.
+        }
         final online = await _hasInternetConnection();
         throw StateError(
           online
@@ -1222,22 +1225,20 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
   Future<void> _directions(_LiveActivityPlace place) async {
     final center = _center;
     if (center == null) return;
-    final uri = Uri.parse(
-      'https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${center.latitude}%2C${center.longitude}%3B${place.point.latitude}%2C${place.point.longitude}',
+    await showNavigationChoices(
+      context: context,
+      latitude: place.point.latitude,
+      longitude: place.point.longitude,
+      originLatitude: center.latitude,
+      originLongitude: center.longitude,
     );
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
-        mounted) {
-      showToast(context, 'Could not open directions.');
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final places = _visiblePlaces;
-    return Scaffold(
-      appBar: tailAppBar('Nearby Places'),
-      body: Column(
+    final content = Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
@@ -1314,8 +1315,9 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
             child: _mode == 0 ? _buildMap(places, isDark) : _buildList(places),
           ),
         ],
-      ),
-    );
+      );
+    if (widget.embedded) return content;
+    return Scaffold(appBar: tailAppBar('Nearby Places'), body: content);
   }
 
   Widget _buildMap(List<_LiveActivityPlace> places, bool isDark) {
@@ -1330,7 +1332,9 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
       options: MapOptions(initialCenter: center, initialZoom: 13),
       children: [
         TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          urlTemplate:
+              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+          subdomains: const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.example.daily_tail',
           maxZoom: 19,
         ),
@@ -1372,17 +1376,27 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
                 Uri.parse('https://www.openstreetmap.org/copyright'),
               ),
             ),
+            TextSourceAttribution(
+              '© CARTO',
+              onTap: () => launchUrl(Uri.parse('https://carto.com/attributions')),
+            ),
           ],
         ),
         if (places.isNotEmpty)
           Align(
             alignment: Alignment.bottomCenter,
-            child: _ActivityPlaceCard(
-              place: places.firstWhere(
-                (place) => place.id == _selectedId,
-                orElse: () => places.first,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 118),
+                child: _ActivityPlaceCard(
+                  place: places.firstWhere(
+                    (place) => place.id == _selectedId,
+                    orElse: () => places.first,
+                  ),
+                  onDirections: _directions,
+                ),
               ),
-              onDirections: _directions,
             ),
           ),
       ],
@@ -1463,6 +1477,17 @@ class _ActivityPlaceCard extends StatelessWidget {
                       place.name,
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
+                    if (place.isCustom)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 2),
+                        child: Text(
+                          'Custom listing',
+                          style: TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 4),
                     Text(
                       '${place.kind} · ${place.distanceKm.toStringAsFixed(1)} km · ${place.address}',
@@ -1505,7 +1530,9 @@ class _WalkRouteMap extends StatelessWidget {
       ),
       children: [
         TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          urlTemplate:
+              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+          subdomains: const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.example.daily_tail',
           maxZoom: 19,
         ),
@@ -1545,6 +1572,10 @@ class _WalkRouteMap extends StatelessWidget {
               onTap: () => launchUrl(
                 Uri.parse('https://www.openstreetmap.org/copyright'),
               ),
+            ),
+            TextSourceAttribution(
+              '© CARTO',
+              onTap: () => launchUrl(Uri.parse('https://carto.com/attributions')),
             ),
           ],
         ),
@@ -1661,7 +1692,7 @@ class _NewActivityDialogState extends State<_NewActivityDialog> {
                 backgroundColor: AppColors.blue,
                 foregroundColor: AppColors.ink,
               ),
-              child: const Text('Save & Sync to Barkify'),
+              child: const Text('Save activity'),
             ),
           ),
         ],

@@ -7,6 +7,10 @@ import 'package:timezone/timezone.dart' as tz;
 int notificationIdFor(String id) =>
     id.codeUnits.fold<int>(0, (hash, unit) => (hash * 31 + unit) & 0x7fffffff);
 
+String _notificationSound(String sound) => sound.startsWith('custom:')
+    ? sound.substring('custom:'.length)
+    : sound;
+
 class ReminderNotifications {
   ReminderNotifications._();
   static final instance = ReminderNotifications._();
@@ -130,9 +134,7 @@ class ReminderNotifications {
     await _plugin.zonedSchedule(
       id: id,
       title: title,
-      body: pet.isEmpty
-          ? 'Your Daily Tail reminder is due.'
-          : 'It is time for $pet.',
+      body: pet.isEmpty ? title : '$pet · $title',
       scheduledDate: tz.TZDateTime.from(due, tz.local),
       notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
@@ -156,7 +158,7 @@ class ReminderNotifications {
           playSound: sound != 'silent',
           sound: sound == 'default' || sound == 'silent'
               ? null
-              : UriAndroidNotificationSound(sound),
+              : UriAndroidNotificationSound(_notificationSound(sound)),
           audioAttributesUsage: mode == 'alarm'
               ? AudioAttributesUsage.alarm
               : AudioAttributesUsage.notification,

@@ -7,7 +7,9 @@
     "deploy": "wrangler deploy",
     "db:create": "wrangler d1 create daily-tail-profiles",
     "db:migrate:local": "wrangler d1 migrations apply daily-tail-profiles --local",
-    "db:migrate:remote": "wrangler d1 migrations apply daily-tail-profiles --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply daily-tail-profiles --remote",
+    "db:refresh-places": "node scripts/refresh-nearby-places.mjs",
+    "db:seed-bai-registry": "node scripts/seed-bai-vet-registry.mjs"
   },
   "dependencies": {
     "jose": "^6.1.0"

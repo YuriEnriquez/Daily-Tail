@@ -2,7 +2,7 @@ name: daily_tail
 description: "Daily Tail - an all-in-one pet app."
 publish_to: 'none'
 
-version: 1.0.2+3
+version: 1.0.3+4
 
 environment:
   sdk: ^3.13.7
@@ -43,3 +43,4 @@ flutter:
     - assets/images/pet_shop/
     - assets/icons/
     - assets/icons/payment/
+    - assets/barkify_audio/
