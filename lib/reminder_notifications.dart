@@ -20,16 +20,40 @@ class ReminderNotifications {
     'daily_tail/reminders',
   );
   bool _ready = false;
+  void Function(String reminderId)? onReminderCompleted;
 
   Future<void> initialize() async {
     if (_ready) return;
     tz_data.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation('Asia/Manila'));
     await _plugin.initialize(
-      settings: const InitializationSettings(
+      settings: InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-        iOS: DarwinInitializationSettings(),
+        iOS: DarwinInitializationSettings(
+          notificationCategories: [
+            DarwinNotificationCategory(
+              'barkify_reminder',
+              actions: [
+                DarwinNotificationAction.plain(
+                  'mark_bark_reminder_completed',
+                  'Mark completed',
+                  options: {
+                    DarwinNotificationActionOption.foreground,
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
+      onDidReceiveNotificationResponse: (response) {
+        if (response.actionId == 'mark_bark_reminder_completed') {
+          final reminderId = response.payload;
+          if (reminderId != null && reminderId.isNotEmpty) {
+            onReminderCompleted?.call(reminderId);
+          }
+        }
+      },
     );
     _ready = true;
   }
@@ -96,14 +120,90 @@ class ReminderNotifications {
     }
   }
 
+  Future<Map<String, dynamic>?> pickAudioFile() async {
+    if (kIsWeb) return null;
+    try {
+      final res = await _soundChannel.invokeMapMethod<String, dynamic>('pickAudioFile');
+      return res;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<bool> hasRecordPermission() async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _soundChannel.invokeMethod<bool>('checkRecordPermission');
+      return res ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> requestRecordPermission() async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _soundChannel.invokeMethod<bool>('requestRecordPermission');
+      return res ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<String?> startRecording() async {
+    if (kIsWeb) return null;
+    try {
+      return await _soundChannel.invokeMethod<String>('startRecording');
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<String?> stopRecording() async {
+    if (kIsWeb) return null;
+    try {
+      return await _soundChannel.invokeMethod<String>('stopRecording');
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<bool> previewSound({required String sound, required String intensity}) async {
+    if (kIsWeb) return false;
+    try {
+      await _soundChannel.invokeMethod<void>('previewSound', {
+        'sound': sound,
+        'intensity': intensity,
+      });
+      return true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> stopSoundPreview() async {
+    if (kIsWeb) return;
+    try {
+      await _soundChannel.invokeMethod<void>('stopPreviewSound');
+    } on PlatformException {
+      // Native preview is unavailable on this platform.
+    } on MissingPluginException {
+      // Native preview is unavailable on this platform.
+    }
+  }
+
   Future<void> schedule({
     required int id,
     required String title,
     required String pet,
     required DateTime due,
+    String? reminderId,
     String mode = 'alarm',
     String sound = 'default',
     String intensity = 'normal',
+    bool vibrate = true,
   }) async {
     if (kIsWeb) return;
     await initialize();
@@ -114,8 +214,10 @@ class ReminderNotifications {
           'title': title,
           'pet': pet,
           'due': due.millisecondsSinceEpoch,
+          'reminderId': reminderId ?? '',
           'sound': sound,
           'intensity': intensity,
+          'vibrate': vibrate,
         });
         return;
       } on PlatformException {
@@ -156,19 +258,48 @@ class ReminderNotifications {
               ? Priority.max
               : Priority.defaultPriority,
           playSound: sound != 'silent',
+          enableVibration: vibrate,
           sound: sound == 'default' || sound == 'silent'
               ? null
               : UriAndroidNotificationSound(_notificationSound(sound)),
           audioAttributesUsage: mode == 'alarm'
               ? AudioAttributesUsage.alarm
               : AudioAttributesUsage.notification,
+          actions: reminderId == null
+              ? null
+              : const [
+                  AndroidNotificationAction(
+                    'mark_bark_reminder_completed',
+                    'Mark completed',
+                    showsUserInterface: true,
+                    cancelNotification: true,
+                  ),
+                ],
         ),
-        iOS: DarwinNotificationDetails(presentSound: sound != 'silent'),
+        iOS: DarwinNotificationDetails(
+          presentSound: sound != 'silent',
+          categoryIdentifier: reminderId == null ? null : 'barkify_reminder',
+        ),
       ),
       androidScheduleMode: mode == 'alarm' && exactAllowed
           ? AndroidScheduleMode.alarmClock
           : AndroidScheduleMode.inexactAllowWhileIdle,
+      payload: reminderId,
     );
+  }
+
+  Future<List<String>> takePendingAlarmCompletions() async {
+    if (kIsWeb) return const [];
+    try {
+      final values = await _soundChannel.invokeListMethod<String>(
+        'takePendingAlarmCompletions',
+      );
+      return values ?? const [];
+    } on PlatformException {
+      return const [];
+    } on MissingPluginException {
+      return const [];
+    }
   }
 
   Future<void> cancel(int id) async {

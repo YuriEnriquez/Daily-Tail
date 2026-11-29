@@ -110,253 +110,8 @@ class GoodiesOrder {
   }
 }
 
-/// Global list of orders with realistic initial orders demonstrating all 3 states
-final List<GoodiesOrder> globalGoodiesOrders = [
-  GoodiesOrder(
-    id: 'DT-84192',
-    orderDate: DateTime.now().subtract(const Duration(hours: 4)),
-    status: GoodiesOrderStatus.beingDelivered,
-    sellerName: 'ORIJEN Official Philippines',
-    courierName: 'Daily Tail Express',
-    trackingNumber: 'DTE-PH-992014',
-    subtotal: 5999.00,
-    shippingFee: 0.00,
-    discount: 150.00,
-    totalAmount: 5849.00,
-    paymentMethod: 'GCash',
-    address: activeDeliveryAddress.copyWith(),
-    items: [
-      GoodiesOrderItem(
-        productId: 'p1',
-        name: 'ORIJEN Amazing Grains Fit & Trim',
-        imageAsset: 'assets/images/pet_shop/orijen.png',
-        price: 5999.00,
-        quantity: 1,
-        packageSize: '22.5 lb bag',
-        sellerName: 'ORIJEN Official Philippines',
-      ),
-    ],
-    trackingLogs: [
-      'Parcel is out for delivery with courier rider Mark V. (0917 555 4321)',
-      'Arrived at Imus Cavite Delivery Sorting Hub',
-      'Departed Metro Manila Central Logistics Hub',
-      'Parcel picked up from seller warehouse',
-      'Order placed and payment verified via GCash',
-    ],
-  ),
-  GoodiesOrder(
-    id: 'DT-85031',
-    orderDate: DateTime.now().subtract(const Duration(hours: 1)),
-    status: GoodiesOrderStatus.processing,
-    sellerName: 'Royal Canin Flagship',
-    courierName: 'Daily Tail Express',
-    trackingNumber: 'DTE-PH-993412',
-    subtotal: 1080.00,
-    shippingFee: 120.00,
-    discount: 100.00,
-    totalAmount: 1100.00,
-    paymentMethod: 'Cash on Delivery (COD)',
-    address: activeDeliveryAddress.copyWith(),
-    items: [
-      GoodiesOrderItem(
-        productId: 'p2',
-        name: 'Eukanuba Premium Performance Puppy Pro',
-        imageAsset: 'assets/images/pet_shop/eukanuba.png',
-        price: 2899.00,
-        quantity: 1,
-        packageSize: '14 lb bag',
-        sellerName: 'Eukanuba Official PH',
-      ),
-    ],
-    trackingLogs: [
-      'Seller is preparing package for courier dispatch',
-      'Order confirmed via Cash on Delivery',
-      'Order successfully received by shop system',
-    ],
-  ),
-  GoodiesOrder(
-    id: 'DT-79105',
-    orderDate: DateTime.now().subtract(const Duration(days: 3)),
-    status: GoodiesOrderStatus.delivered,
-    sellerName: 'Daily Tail Pet Haven',
-    courierName: 'Daily Tail Express',
-    trackingNumber: 'DTE-PH-981240',
-    subtotal: 2499.00,
-    shippingFee: 0.00,
-    discount: 200.00,
-    totalAmount: 2299.00,
-    paymentMethod: 'Maya',
-    address: activeDeliveryAddress.copyWith(),
-    items: [
-      GoodiesOrderItem(
-        productId: 'bed_1',
-        name: 'Barkify Premium Orthopedic Memory Foam Pet Bed',
-        imageAsset: 'assets/images/pet_shop/orijen.png',
-        price: 2499.00,
-        quantity: 1,
-        packageSize: 'Large (36" x 28")',
-        sellerName: 'Daily Tail Pet Haven',
-      ),
-    ],
-    trackingLogs: [
-      'Delivered successfully · Signed by Yuri Enriquez',
-      'Rider is approaching delivery destination',
-      'Parcel out for delivery with Daily Tail Express',
-      'Arrived at local distribution station',
-      'Shipped from seller warehouse',
-    ],
-  ),
-];
-
-/// ===============================================================
-/// GOODIES MESSAGES & CHAT MODELS & GLOBAL STATE
-/// ===============================================================
-
-class GoodiesChatMessage {
-  final String sender; // 'user' or 'seller'
-  final String text;
-  final DateTime timestamp;
-
-  GoodiesChatMessage({
-    required this.sender,
-    required this.text,
-    required this.timestamp,
-  });
-}
-
-class GoodiesChatThread {
-  final String id;
-  final String sellerName;
-  final String sellerAvatar;
-  final String? relatedOrderId;
-  final String? relatedProductName;
-  final String? relatedProductImage;
-  final double? relatedProductPrice;
-  final List<GoodiesChatMessage> messages;
-  int unreadCount;
-  DateTime lastTimestamp;
-
-  GoodiesChatThread({
-    required this.id,
-    required this.sellerName,
-    this.sellerAvatar = '',
-    this.relatedOrderId,
-    this.relatedProductName,
-    this.relatedProductImage,
-    this.relatedProductPrice,
-    required this.messages,
-    this.unreadCount = 0,
-    required this.lastTimestamp,
-  });
-}
-
-final List<GoodiesChatThread> globalGoodiesChatThreads = [
-  GoodiesChatThread(
-    id: 't_orijen',
-    sellerName: 'ORIJEN Official Philippines',
-    relatedOrderId: '#DT-84192',
-    relatedProductName: 'ORIJEN Amazing Grains Fit & Trim',
-    relatedProductImage: 'assets/images/pet_shop/orijen.png',
-    relatedProductPrice: 5999.00,
-    unreadCount: 1,
-    lastTimestamp: DateTime.now().subtract(const Duration(minutes: 32)),
-    messages: [
-      GoodiesChatMessage(
-        sender: 'seller',
-        text: 'Hello Yuri! 👋 Thank you for purchasing ORIJEN Amazing Grains (Order #DT-84192). Your order has been packed securely and is out for delivery with Daily Tail Express courier! 🐾',
-        timestamp: DateTime.now().subtract(const Duration(hours: 3)),
-      ),
-      GoodiesChatMessage(
-        sender: 'user',
-        text: 'Awesome! Thank you so much. What is the recommended transition period for this food?',
-        timestamp: DateTime.now().subtract(const Duration(hours: 1)),
-      ),
-      GoodiesChatMessage(
-        sender: 'seller',
-        text: 'Great question! We recommend a 7-day gradual mix: 25% ORIJEN for days 1-2, 50% for days 3-4, 75% for days 5-6, and 100% by day 7. Let us know if you have any questions! ✨',
-        timestamp: DateTime.now().subtract(const Duration(minutes: 32)),
-      ),
-    ],
-  ),
-  GoodiesChatThread(
-    id: 't_royalcanin',
-    sellerName: 'Royal Canin Flagship',
-    relatedOrderId: '#DT-85031',
-    relatedProductName: 'Eukanuba Premium Performance Puppy Pro',
-    relatedProductImage: 'assets/images/pet_shop/eukanuba.png',
-    relatedProductPrice: 2899.00,
-    unreadCount: 1,
-    lastTimestamp: DateTime.now().subtract(const Duration(minutes: 50)),
-    messages: [
-      GoodiesChatMessage(
-        sender: 'seller',
-        text: 'Hi Yuri! We have received your order #DT-85031. Our team is currently preparing your puppy formula batch with fresh shelf life until 2027. We will notify you once dispatched! 🐶',
-        timestamp: DateTime.now().subtract(const Duration(minutes: 50)),
-      ),
-    ],
-  ),
-  GoodiesChatThread(
-    id: 't_dailytail',
-    sellerName: 'Daily Tail Pet Haven',
-    relatedOrderId: '#DT-79105',
-    relatedProductName: 'Barkify Premium Orthopedic Memory Foam Pet Bed',
-    relatedProductImage: 'assets/images/pet_shop/orijen.png',
-    relatedProductPrice: 2499.00,
-    unreadCount: 0,
-    lastTimestamp: DateTime.now().subtract(const Duration(days: 2)),
-    messages: [
-      GoodiesChatMessage(
-        sender: 'seller',
-        text: 'Hi pet parent! Your orthopedic bed #DT-79105 has been marked as delivered. We hope your fur baby enjoys supreme comfort! Don\'t forget to leave a review for extra Goodies coins! 🐾',
-        timestamp: DateTime.now().subtract(const Duration(days: 2)),
-      ),
-    ],
-  ),
-];
-
-/// Helper to open or create a chat thread with a seller
-void _openSellerChatPage(
-  BuildContext context, {
-  required String sellerName,
-  _ShopProduct? product,
-  String? orderId,
-}) {
-  GoodiesChatThread thread;
-  try {
-    thread = globalGoodiesChatThreads.firstWhere(
-      (t) => t.sellerName.toLowerCase() == sellerName.toLowerCase(),
-    );
-  } catch (_) {
-    thread = GoodiesChatThread(
-      id: 'thread_${DateTime.now().millisecondsSinceEpoch}',
-      sellerName: sellerName,
-      relatedProductName: product?.name,
-      relatedProductImage: product?.imageAsset,
-      relatedProductPrice: product?.price,
-      relatedOrderId: orderId,
-      unreadCount: 0,
-      lastTimestamp: DateTime.now(),
-      messages: [
-        GoodiesChatMessage(
-          sender: 'seller',
-          text: 'Hello! Welcome to $sellerName on Daily Tail Goodies. How can we help you and your fur baby today? 🐾',
-          timestamp: DateTime.now(),
-        ),
-      ],
-    );
-    globalGoodiesChatThreads.insert(0, thread);
-  }
-
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (_) => _GoodiesChatDetailPage(
-        thread: thread,
-        product: product,
-      ),
-    ),
-  );
-}
+/// Orders placed by the user during this session (no pre-seeded fake orders).
+final List<GoodiesOrder> globalGoodiesOrders = [];
 
 /// ===============================================================
 /// GOODIES PAYMENT ACCOUNTS MODEL & GLOBAL STATE
@@ -427,8 +182,6 @@ Widget _buildGoodiesQuickActions(BuildContext context) {
   final activeOrders = globalGoodiesOrders
       .where((o) => o.status != GoodiesOrderStatus.delivered)
       .length;
-  final totalUnread = globalGoodiesChatThreads.fold<int>(
-      0, (sum, t) => sum + t.unreadCount);
 
   Widget buildItem({
     required String label,
@@ -573,15 +326,17 @@ Widget _buildGoodiesQuickActions(BuildContext context) {
               child: buildItem(
                 label: 'Messages',
                 icon: Icons.chat_bubble_rounded,
-      bgColor: AppColors.blue,
-      iconColor: const Color(0xFF1A1A1A),
-                badgeText: totalUnread > 0 ? '$totalUnread' : null,
-                badgeColor: AppColors.alertDot,
+                bgColor: AppColors.blueSoft,
+                iconColor: AppColors.ink,
+                badgeText: _globalShopMessages.isNotEmpty
+                    ? '${_globalShopMessages.length}'
+                    : null,
+                badgeColor: AppColors.ink,
                 onTap: () {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const _GoodiesMessagesPage()),
+                        builder: (_) => const _GoodiesMessagesInboxPage()),
                   );
                 },
               ),
@@ -655,7 +410,8 @@ Widget _buildGoodiesQuickActions(BuildContext context) {
 Widget _buildSellerInformationSection(
   BuildContext context,
   _ShopProduct product, {
-  required VoidCallback onChatPressed,
+  required VoidCallback onMessageSellerPressed,
+  required VoidCallback onViewStorePressed,
 }) {
   return Container(
     padding: const EdgeInsets.all(16),
@@ -692,43 +448,21 @@ Widget _buildSellerInformationSection(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          product.sellerName,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.ink,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      const Icon(Icons.verified_rounded,
-                          color: AppColors.goalDot, size: 16),
-                    ],
+                  Text(
+                    product.sellerName,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.ink,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(
-                          color: AppColors.goalDot,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        'Active now · ${product.sellerLocation}',
-                        style: const TextStyle(
-                            fontSize: 11.5, color: AppColors.muted),
-                      ),
-                    ],
+                  Text(
+                    product.sellerLocation,
+                    style: const TextStyle(
+                        fontSize: 11.5, color: AppColors.muted),
                   ),
                 ],
               ),
@@ -737,38 +471,14 @@ Widget _buildSellerInformationSection(
         ),
         const SizedBox(height: 14),
 
-        // Seller Statistics Banner
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.line),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildSellerStatColumn('Rating', '${product.sellerRating} ★',
-                  AppColors.bdayDot),
-              Container(width: 1, height: 26, color: AppColors.line),
-              _buildSellerStatColumn(
-                  'Response', product.sellerResponseRate, AppColors.ink),
-              Container(width: 1, height: 26, color: AppColors.line),
-              _buildSellerStatColumn(
-                  'Followers', product.sellerFollowers, AppColors.ink),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // Action Buttons Row
+        // Action Buttons Row (Message Shop + Visit Shop)
         Row(
           children: [
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: onChatPressed,
+                onPressed: onMessageSellerPressed,
                 icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
-                label: const Text('Chat Seller',
+                label: const Text('Message',
                     style:
                         TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
                 style: OutlinedButton.styleFrom(
@@ -783,11 +493,9 @@ Widget _buildSellerInformationSection(
             const SizedBox(width: 10),
             Expanded(
               child: FilledButton.tonalIcon(
-                onPressed: () {
-                  _showSellerStoreSheet(context, product);
-                },
+                onPressed: onViewStorePressed,
                 icon: const Icon(Icons.store_rounded, size: 16),
-                label: const Text('Visit Store',
+                label: const Text('Visit Shop',
                     style:
                         TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
                 style: FilledButton.styleFrom(
@@ -801,47 +509,8 @@ Widget _buildSellerInformationSection(
             ),
           ],
         ),
-        const SizedBox(height: 10),
-
-        // Trust Badges
-        const Row(
-          children: [
-            Icon(Icons.shield_outlined, size: 15, color: AppColors.ink),
-            SizedBox(width: 5),
-            Expanded(
-              child: Text(
-                '100% Authentic Goodies · Daily Tail Verified Partner',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: AppColors.ink,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
       ],
     ),
-  );
-}
-
-Widget _buildSellerStatColumn(String label, String value, Color valueColor) {
-  return Column(
-    children: [
-      Text(
-        value,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w900,
-          color: valueColor,
-        ),
-      ),
-      const SizedBox(height: 2),
-      Text(
-        label,
-        style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
-      ),
-    ],
   );
 }
 
@@ -924,6 +593,648 @@ void _showSellerStoreSheet(BuildContext context, _ShopProduct product) {
       ),
     ),
   );
+}
+
+/// ===============================================================
+/// REAL SHOP MESSAGES & SHOP STOREFRONT PAGES (NO FAKE MESSAGES)
+/// ===============================================================
+class _GoodiesShopMessage {
+  final String id;
+  final String shopId;
+  final String senderRole; // 'buyer' | 'shop'
+  final String text;
+  final String? productId;
+  final DateTime createdAt;
+
+  _GoodiesShopMessage({
+    required this.id,
+    required this.shopId,
+    required this.senderRole,
+    required this.text,
+    this.productId,
+    required this.createdAt,
+  });
+
+  factory _GoodiesShopMessage.fromJson(Map<String, dynamic> json) {
+    return _GoodiesShopMessage(
+      id: json['id'] as String? ?? '',
+      shopId: json['shopId'] as String? ?? 'daily-tail-haven',
+      senderRole: json['senderRole'] as String? ?? 'buyer',
+      text: json['text'] as String? ?? '',
+      productId: json['productId'] as String?,
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
+final List<_GoodiesShopMessage> _globalShopMessages = [];
+
+class _GoodiesMessagesInboxPage extends StatefulWidget {
+  const _GoodiesMessagesInboxPage();
+
+  @override
+  State<_GoodiesMessagesInboxPage> createState() =>
+      _GoodiesMessagesInboxPageState();
+}
+
+class _GoodiesMessagesInboxPageState extends State<_GoodiesMessagesInboxPage> {
+  final GoodiesApi _api = GoodiesApi();
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMessages();
+  }
+
+  @override
+  void dispose() {
+    _api.close();
+    super.dispose();
+  }
+
+  Future<void> _loadMessages() async {
+    setState(() => _loading = true);
+    try {
+      final rows = await _api.loadMessages();
+      if (mounted) {
+        setState(() {
+          _globalShopMessages
+            ..clear()
+            ..addAll(rows.map(_GoodiesShopMessage.fromJson));
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final grouped = <String, List<_GoodiesShopMessage>>{};
+    for (final msg in _globalShopMessages) {
+      grouped.putIfAbsent(msg.shopId, () => []).add(msg);
+    }
+    final shopIds = grouped.keys.toList();
+
+    return Scaffold(
+      backgroundColor: AppColors.sandSoft,
+      appBar: AppBar(
+        title: const Text('Shop Messages',
+            style: TextStyle(fontWeight: FontWeight.w900)),
+        backgroundColor: Colors.white,
+        foregroundColor: AppColors.ink,
+        elevation: 0,
+      ),
+      body: RefreshIndicator(
+        onRefresh: _loadMessages,
+        child: _loading && shopIds.isEmpty
+            ? const Center(child: CircularProgressIndicator())
+            : shopIds.isEmpty
+                ? ListView(
+                    padding: const EdgeInsets.all(28),
+                    children: [
+                      const SizedBox(height: 60),
+                      const Icon(Icons.chat_bubble_outline_rounded,
+                          size: 56, color: AppColors.muted),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'No messages yet',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w900),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Tap Message on any shop or product to start a conversation.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: AppColors.muted),
+                      ),
+                      const SizedBox(height: 20),
+                      if (_goodiesShops.isNotEmpty) ...[
+                        const Text(
+                          'Start a conversation with a shop',
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.ink),
+                        ),
+                        const SizedBox(height: 10),
+                        ..._goodiesShops.map((shop) => Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                side: const BorderSide(color: AppColors.line),
+                              ),
+                              child: ListTile(
+                                leading: const CircleAvatar(
+                                  backgroundColor: AppColors.blueSoft,
+                                  child: Icon(Icons.storefront_rounded,
+                                      color: AppColors.ink),
+                                ),
+                                title: Text(shop.name,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800)),
+                                subtitle: Text(shop.location,
+                                    style: const TextStyle(fontSize: 12)),
+                                trailing: const Icon(
+                                    Icons.chat_bubble_outline_rounded),
+                                onTap: () async {
+                                  await Navigator.push(
+                                    context,
+                                    MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          _GoodiesShopChatPage(shop: shop),
+                                    ),
+                                  );
+                                  if (mounted) setState(() {});
+                                },
+                              ),
+                            )),
+                      ],
+                    ],
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(14),
+                    itemCount: shopIds.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      final shopId = shopIds[index];
+                      final msgs = grouped[shopId]!;
+                      final lastMsg = msgs.last;
+                      final shop = _goodiesShops.firstWhere(
+                        (s) => s.id == shopId,
+                        orElse: () => _GoodiesShop(
+                          id: shopId,
+                          name: shopId,
+                          location: 'Goodies Shop',
+                        ),
+                      );
+                      return ListTile(
+                        tileColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: const BorderSide(color: AppColors.line),
+                        ),
+                        leading: const CircleAvatar(
+                          backgroundColor: AppColors.blueSoft,
+                          child: Icon(Icons.storefront_rounded,
+                              color: AppColors.ink),
+                        ),
+                        title: Text(shop.name,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w800)),
+                        subtitle: Text(
+                          lastMsg.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: Text(
+                          '${lastMsg.createdAt.hour.toString().padLeft(2, '0')}:${lastMsg.createdAt.minute.toString().padLeft(2, '0')}',
+                          style: const TextStyle(
+                              fontSize: 11, color: AppColors.muted),
+                        ),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => _GoodiesShopChatPage(shop: shop),
+                            ),
+                          );
+                          if (mounted) setState(() {});
+                        },
+                      );
+                    },
+                  ),
+      ),
+    );
+  }
+}
+
+class _GoodiesShopChatPage extends StatefulWidget {
+  final _GoodiesShop shop;
+  final _ShopProduct? initialProduct;
+
+  const _GoodiesShopChatPage({
+    required this.shop,
+    this.initialProduct,
+  });
+
+  @override
+  State<_GoodiesShopChatPage> createState() => _GoodiesShopChatPageState();
+}
+
+class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
+  final GoodiesApi _api = GoodiesApi();
+  final TextEditingController _controller = TextEditingController();
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFromDb();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _api.close();
+    super.dispose();
+  }
+
+  Future<void> _syncFromDb() async {
+    try {
+      final rows = await _api.loadMessages();
+      if (mounted) {
+        setState(() {
+          _globalShopMessages
+            ..clear()
+            ..addAll(rows.map(_GoodiesShopMessage.fromJson));
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _send() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      final saved = await _api.sendMessage(
+        shopId: widget.shop.id,
+        text: text,
+        productId: widget.initialProduct?.id,
+      );
+      if (!mounted) return;
+      _controller.clear();
+      setState(() {
+        _globalShopMessages.add(_GoodiesShopMessage.fromJson(saved));
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final localMsg = _GoodiesShopMessage(
+        id: 'local_${DateTime.now().millisecondsSinceEpoch}',
+        shopId: widget.shop.id,
+        senderRole: 'buyer',
+        text: text,
+        productId: widget.initialProduct?.id,
+        createdAt: DateTime.now(),
+      );
+      _controller.clear();
+      setState(() {
+        _globalShopMessages.add(localMsg);
+      });
+      showToast(context, 'Sent in-app (sign in to sync messages to cloud).');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final messages = _globalShopMessages
+        .where((m) => m.shopId == widget.shop.id)
+        .toList();
+
+    return Scaffold(
+      backgroundColor: AppColors.sandSoft,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        foregroundColor: AppColors.ink,
+        elevation: 0,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.shop.name,
+                style: const TextStyle(
+                    fontSize: 15, fontWeight: FontWeight.w900)),
+            Text(widget.shop.location,
+                style: const TextStyle(fontSize: 11, color: AppColors.muted)),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          if (widget.initialProduct != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(bottom: BorderSide(color: AppColors.line)),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      widget.initialProduct!.imageAsset,
+                      width: 38,
+                      height: 38,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Asking about: ${widget.initialProduct!.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: messages.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Text(
+                        'Send a message to ${widget.shop.name}.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: AppColors.muted),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(14),
+                    itemCount: messages.length,
+                    itemBuilder: (context, index) {
+                      final msg = messages[index];
+                      final isBuyer = msg.senderRole == 'buyer';
+                      return Align(
+                        alignment: isBuyer
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          constraints: const BoxConstraints(maxWidth: 280),
+                          decoration: BoxDecoration(
+                            color: isBuyer ? AppColors.ink : Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: isBuyer
+                                ? null
+                                : Border.all(color: AppColors.line),
+                          ),
+                          child: Text(
+                            msg.text,
+                            style: TextStyle(
+                              color: isBuyer ? Colors.white : AppColors.ink,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: AppColors.line)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: InputDecoration(
+                        hintText: 'Write a message to ${widget.shop.name}...',
+                        filled: true,
+                        fillColor: AppColors.sandSoft,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _sending ? null : _send,
+                    style: IconButton.styleFrom(
+                      backgroundColor: AppColors.ink,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.send_rounded, size: 18),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GoodiesShopPage extends StatelessWidget {
+  final _GoodiesShop shop;
+  final List<_ShopProduct> allProducts;
+  final void Function(_ShopProduct product) onAddProduct;
+
+  const _GoodiesShopPage({
+    required this.shop,
+    required this.allProducts,
+    required this.onAddProduct,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final shopProducts = allProducts
+        .where((p) => p.shopId == shop.id || p.sellerName == shop.name)
+        .toList();
+
+    return Scaffold(
+      backgroundColor: AppColors.sandSoft,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        foregroundColor: AppColors.ink,
+        elevation: 0,
+        title: Text(shop.name,
+            style: const TextStyle(fontWeight: FontWeight.w900)),
+        actions: [
+          IconButton(
+            tooltip: 'Message shop',
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => _GoodiesShopChatPage(shop: shop),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppColors.line),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 50,
+                      height: 50,
+                      decoration: const BoxDecoration(
+                        color: AppColors.blueSoft,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.storefront_rounded,
+                          color: AppColors.ink, size: 26),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(shop.name,
+                              style: const TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w900)),
+                          const SizedBox(height: 2),
+                          Text(shop.location,
+                              style: const TextStyle(
+                                  fontSize: 12, color: AppColors.muted)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (shop.description.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(shop.description,
+                      style: const TextStyle(
+                          fontSize: 13, color: AppColors.ink, height: 1.35)),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => _GoodiesShopChatPage(shop: shop),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.chat_bubble_outline_rounded,
+                        size: 16),
+                    label: const Text('Message Shop',
+                        style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Products (${shopProducts.length})',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 10),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              childAspectRatio: 0.72,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10,
+            ),
+            itemCount: shopProducts.length,
+            itemBuilder: (context, i) {
+              final product = shopProducts[i];
+              return GestureDetector(
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => _ShopProductDetailsPage(
+                        product: product,
+                        products: allProducts,
+                        onAddProduct: onAddProduct,
+                      ),
+                    ),
+                  );
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.line),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(15)),
+                          child: Image.asset(
+                            product.imageAsset,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              product.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _shopPrice(product.price),
+                              style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.ink),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// ===============================================================
@@ -1244,49 +1555,22 @@ class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
           const SizedBox(height: 12),
 
           // Action Buttons
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    _openSellerChatPage(
-                      context,
-                      sellerName: order.sellerName,
-                      orderId: order.id,
-                    );
-                  },
-                  icon: const Icon(Icons.chat_bubble_outline_rounded,
-                      size: 15),
-                  label: const Text('Message Seller',
-                      style: TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w800)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.ink,
-                    side: const BorderSide(color: AppColors.line),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: () => _showOrderTrackingSheet(order),
+              icon: const Icon(Icons.local_shipping_outlined, size: 15),
+              label: const Text('Track Order',
+                  style: TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w800)),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.blueSoft,
+                foregroundColor: AppColors.ink,
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: () => _showOrderTrackingSheet(order),
-                  icon: const Icon(Icons.local_shipping_outlined, size: 15),
-                  label: const Text('Track Order',
-                      style: TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w800)),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.blueSoft,
-                    foregroundColor: AppColors.ink,
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ],
       ),
@@ -1606,447 +1890,6 @@ class _GoodiesCouponsPageState extends State<_GoodiesCouponsPage> {
               ),
             );
           }),
-        ],
-      ),
-    );
-  }
-}
-
-/// ===============================================================
-/// 3. GOODIES MESSAGES PAGE & CHAT DETAIL PAGE (Daily Tail Palette)
-/// ===============================================================
-
-class _GoodiesMessagesPage extends StatefulWidget {
-  const _GoodiesMessagesPage();
-
-  @override
-  State<_GoodiesMessagesPage> createState() => _GoodiesMessagesPageState();
-}
-
-class _GoodiesMessagesPageState extends State<_GoodiesMessagesPage> {
-  String _searchQuery = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final threads = globalGoodiesChatThreads.where((t) {
-      if (_searchQuery.isEmpty) return true;
-      return t.sellerName.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-          (t.relatedOrderId != null &&
-              t.relatedOrderId!
-                  .toLowerCase()
-                  .contains(_searchQuery.toLowerCase()));
-    }).toList();
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Messages'),
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: TextField(
-              onChanged: (v) => setState(() => _searchQuery = v),
-              decoration: InputDecoration(
-                hintText: 'Search seller or order number…',
-                prefixIcon: const Icon(Icons.search_rounded),
-                filled: true,
-                fillColor: AppColors.sandSoft,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: threads.isEmpty
-                ? const Center(
-                    child: Text('No messages found',
-                        style: TextStyle(color: AppColors.muted)),
-                  )
-                : ListView.separated(
-                    itemCount: threads.length,
-                    separatorBuilder: (_, __) =>
-                        const Divider(height: 1, color: AppColors.line),
-                    itemBuilder: (ctx, i) {
-                      final t = threads[i];
-                      final lastMsg = t.messages.isNotEmpty
-                          ? t.messages.last.text
-                          : 'No messages yet';
-                      return ListTile(
-                        onTap: () {
-                          setState(() => t.unreadCount = 0);
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => _GoodiesChatDetailPage(thread: t),
-                            ),
-                          ).then((_) => setState(() {}));
-                        },
-                        leading: Stack(
-                          children: [
-                            Container(
-                              width: 48,
-                              height: 48,
-                              decoration: const BoxDecoration(
-                                color: AppColors.blue,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(Icons.storefront_rounded,
-                                  color: AppColors.ink),
-                            ),
-                            Positioned(
-                              right: 0,
-                              bottom: 0,
-                              child: Container(
-                                width: 12,
-                                height: 12,
-                                decoration: BoxDecoration(
-                                  color: AppColors.goalDot,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                      color: Colors.white, width: 2),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        title: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                t.sellerName,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                    fontSize: 14),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (t.relatedOrderId != null)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: AppColors.sandSoft,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  t.relatedOrderId!,
-                                  style: const TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w800,
-                                      color: AppColors.ink),
-                                ),
-                              ),
-                          ],
-                        ),
-                        subtitle: Text(
-                          lastMsg,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: t.unreadCount > 0
-                                ? FontWeight.w800
-                                : FontWeight.normal,
-                            color: t.unreadCount > 0
-                                ? AppColors.ink
-                                : AppColors.muted,
-                          ),
-                        ),
-                        trailing: t.unreadCount > 0
-                            ? Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: const BoxDecoration(
-                                  color: AppColors.alertDot,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Text(
-                                  '${t.unreadCount}',
-                                  style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w900),
-                                ),
-                              )
-                            : const Icon(Icons.chevron_right_rounded,
-                                color: AppColors.muted),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _GoodiesChatDetailPage extends StatefulWidget {
-  final GoodiesChatThread thread;
-  final _ShopProduct? product;
-
-  const _GoodiesChatDetailPage({
-    required this.thread,
-    this.product,
-  });
-
-  @override
-  State<_GoodiesChatDetailPage> createState() => _GoodiesChatDetailPageState();
-}
-
-class _GoodiesChatDetailPageState extends State<_GoodiesChatDetailPage> {
-  final TextEditingController _msgController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
-
-  @override
-  void dispose() {
-    _msgController.dispose();
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  void _sendMessage() {
-    final text = _msgController.text.trim();
-    if (text.isEmpty) return;
-
-    setState(() {
-      widget.thread.messages.add(
-        GoodiesChatMessage(
-          sender: 'user',
-          text: text,
-          timestamp: DateTime.now(),
-        ),
-      );
-      widget.thread.lastTimestamp = DateTime.now();
-    });
-    _msgController.clear();
-
-    Future.delayed(const Duration(milliseconds: 100), () {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-
-    // Simulated responsive reply from seller
-    Future.delayed(const Duration(milliseconds: 700), () {
-      if (!mounted) return;
-      setState(() {
-        widget.thread.messages.add(
-          GoodiesChatMessage(
-            sender: 'seller',
-            text: 'Thank you for reaching out! We received your inquiry and our shop team will assist you shortly. 🐾✨',
-            timestamp: DateTime.now(),
-          ),
-        );
-      });
-      Future.delayed(const Duration(milliseconds: 100), () {
-        if (_scrollController.hasClients) {
-          _scrollController.animateTo(
-            _scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeOut,
-          );
-        }
-      });
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final prodName = widget.product?.name ?? widget.thread.relatedProductName;
-    final prodImg =
-        widget.product?.imageAsset ?? widget.thread.relatedProductImage;
-    final prodPrice = widget.product?.price ?? widget.thread.relatedProductPrice;
-
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: const BoxDecoration(
-                color: AppColors.blue,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.storefront_rounded,
-                  color: AppColors.ink, size: 20),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.thread.sellerName,
-                    style: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w900),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const Text('Active Now · Verified Seller',
-                      style: TextStyle(
-                          fontSize: 10.5, color: AppColors.goalDot)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: Column(
-        children: [
-          // Pinned Product / Order Context Banner
-          if (prodName != null)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              color: AppColors.sandSoft,
-              child: Row(
-                children: [
-                  if (prodImg != null)
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        width: 40,
-                        height: 40,
-                        color: Colors.white,
-                        child: Image.asset(prodImg, fit: BoxFit.contain),
-                      ),
-                    ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          prodName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w800),
-                        ),
-                        if (prodPrice != null)
-                          Text(_shopPrice(prodPrice),
-                              style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w900,
-                                  color: AppColors.ink)),
-                      ],
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      _msgController.text =
-                          'Hi! Is $prodName available in stock?';
-                    },
-                    child: const Text('Inquire',
-                        style: TextStyle(fontSize: 11)),
-                  ),
-                ],
-              ),
-            ),
-
-          // Messages List
-          Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.all(16),
-              itemCount: widget.thread.messages.length,
-              itemBuilder: (ctx, i) {
-                final m = widget.thread.messages[i];
-                final isMe = m.sender == 'user';
-                return Align(
-                  alignment:
-                      isMe ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 10),
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.of(context).size.width * 0.76,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isMe ? AppColors.ink : Colors.white,
-                      borderRadius: BorderRadius.only(
-                        topLeft: const Radius.circular(16),
-                        topRight: const Radius.circular(16),
-                        bottomLeft: Radius.circular(isMe ? 16 : 4),
-                        bottomRight: Radius.circular(isMe ? 4 : 16),
-                      ),
-                      border: isMe ? null : Border.all(color: AppColors.line),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppColors.ink.withOpacity(0.04),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Text(
-                      m.text,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: isMe ? Colors.white : AppColors.ink,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-
-          // Message Input Field
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: AppColors.line)),
-            ),
-            child: SafeArea(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _msgController,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendMessage(),
-                      decoration: InputDecoration(
-                        hintText: 'Message seller…',
-                        filled: true,
-                        fillColor: AppColors.sandSoft,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 10),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    decoration: const BoxDecoration(
-                      color: AppColors.ink,
-                      shape: BoxShape.circle,
-                    ),
-                    child: IconButton(
-                      onPressed: _sendMessage,
-                      icon: const Icon(Icons.send_rounded,
-                          color: Colors.white, size: 20),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     );

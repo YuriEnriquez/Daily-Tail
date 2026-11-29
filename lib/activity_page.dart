@@ -1,17 +1,19 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
 import 'navigation_launcher.dart';
 import 'nearby_places_api.dart';
+import 'carto_config.dart';
+import 'reminder_notifications.dart';
+import 'walk_tracker_service.dart';
 
 /// ---------------------------------------------------------------
 /// Activity page with live OpenStreetMap places and GPS tracking.
@@ -26,25 +28,157 @@ class _ActivityPageState extends State<ActivityPage>
     with SingleTickerProviderStateMixin {
   int _viewTab = 0; // 0: Nearby places, 1: Walk tracker, 2: Upcoming
 
-  // Live walk tracking state
+  // Live walk tracking state (calibrated GPS + EMA smoothing)
   bool _isWalking = false;
   int _secondsWalked = 0;
+  int _accumulatedSeconds = 0;
+  DateTime? _walkSegmentStart;
   Timer? _walkTimer;
   double _distanceWalkedKm = 0.0;
-  int _stepsWalked = 0;
+  double? _lastGpsAccuracyMeters;
+  double _currentSpeedKmh = 0.0;
+  Position? _lastAcceptedPosition;
+  LatLng? _smoothedAnchor;
   final List<LatLng> _routePoints = [];
   StreamSubscription<Position>? _positionSubscription;
+  final WalkTrackerService _walkTracker = WalkTrackerService.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _walkTracker.addListener(_onNativeWalkStateChanged);
+    if (_walkTracker.isSupported) {
+      _walkTracker.init();
+    }
+  }
+
+  void _onNativeWalkStateChanged() {
+    if (!mounted || !_walkTracker.isSupported) return;
+    setState(() {
+      _isWalking = _walkTracker.isWalking;
+      _secondsWalked = _walkTracker.secondsWalked;
+      _accumulatedSeconds = _walkTracker.secondsWalked;
+      _distanceWalkedKm = _walkTracker.distanceKm;
+      _currentSpeedKmh = _walkTracker.currentSpeedKmh;
+      _lastGpsAccuracyMeters = _walkTracker.accuracyMeters;
+      _routePoints
+        ..clear()
+        ..addAll(_walkTracker.routePoints);
+    });
+  }
 
   @override
   void dispose() {
+    _walkTracker.removeListener(_onNativeWalkStateChanged);
     _walkTimer?.cancel();
     _positionSubscription?.cancel();
     super.dispose();
   }
 
+  LocationSettings _walkLocationSettings() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 4,
+        intervalDuration: const Duration(seconds: 2),
+      );
+    }
+    return const LocationSettings(
+      accuracy: LocationAccuracy.bestForNavigation,
+      distanceFilter: 4,
+    );
+  }
+
+  void _handleWalkPosition(Position position) {
+    if (!mounted) return;
+    setState(() {
+      _lastGpsAccuracyMeters = position.accuracy;
+    });
+
+    // Reject noisy GPS readings (> 25m radius) to prevent indoor/urban drift.
+    if (position.accuracy > 25.0) return;
+
+    final rawPoint = LatLng(position.latitude, position.longitude);
+
+    if (_lastAcceptedPosition == null || _smoothedAnchor == null) {
+      _lastAcceptedPosition = position;
+      _smoothedAnchor = rawPoint;
+      _routePoints.add(rawPoint);
+      setState(() {});
+      return;
+    }
+
+    final prevPos = _lastAcceptedPosition!;
+    final prevAnchor = _smoothedAnchor!;
+    final dtSec =
+        position.timestamp.difference(prevPos.timestamp).inMilliseconds / 1000.0;
+    if (dtSec <= 0.3) return;
+
+    final rawMeters = Geolocator.distanceBetween(
+      prevAnchor.latitude,
+      prevAnchor.longitude,
+      rawPoint.latitude,
+      rawPoint.longitude,
+    );
+
+    // Require displacement larger than expected GPS jitter (~55% of accuracy, min 5m).
+    final minStepMeters = math.max(5.0, position.accuracy * 0.55);
+    if (rawMeters < minStepMeters) {
+      if (mounted) {
+        setState(() {
+          _currentSpeedKmh = 0.0;
+        });
+      }
+      return;
+    }
+
+    // Reject impossible GPS teleport jumps (> 6.5 m/s ≈ 23.4 km/h for walking/jogging).
+    final impliedMps = rawMeters / dtSec;
+    if (impliedMps > 6.5 || rawMeters > 120) return;
+
+    // If Doppler speed clearly indicates standing still, ignore small GPS wobble.
+    if (position.speed >= 0 && position.speed < 0.28 && rawMeters < 12.0) {
+      return;
+    }
+
+    // Accuracy-weighted exponential smoothing prevents zig-zag distance inflation.
+    final alpha = (1.0 - (position.accuracy / 40.0)).clamp(0.45, 0.85);
+    final smoothedLat =
+        prevAnchor.latitude + alpha * (rawPoint.latitude - prevAnchor.latitude);
+    final smoothedLon = prevAnchor.longitude +
+        alpha * (rawPoint.longitude - prevAnchor.longitude);
+    final smoothedPoint = LatLng(smoothedLat, smoothedLon);
+
+    final segmentMeters = Geolocator.distanceBetween(
+      prevAnchor.latitude,
+      prevAnchor.longitude,
+      smoothedPoint.latitude,
+      smoothedPoint.longitude,
+    );
+    if (segmentMeters < 3.5) return;
+
+    final segmentMps = segmentMeters / dtSec;
+    final liveMps = (position.speed > 0.3 && position.speed < 6.5)
+        ? (position.speed * 0.6 + segmentMps * 0.4)
+        : segmentMps;
+
+    _lastAcceptedPosition = position;
+    _smoothedAnchor = smoothedPoint;
+    _distanceWalkedKm += segmentMeters / 1000.0;
+    _routePoints.add(smoothedPoint);
+    setState(() {
+      _currentSpeedKmh = (liveMps * 3.6).clamp(0.0, 22.0);
+    });
+  }
+
   Future<void> _startWalk() async {
     if (_secondsWalked == 0) {
       _routePoints.clear();
+      _distanceWalkedKm = 0.0;
+      _accumulatedSeconds = 0;
+      _lastAcceptedPosition = null;
+      _smoothedAnchor = null;
+      _currentSpeedKmh = 0.0;
     }
     if (!await Geolocator.isLocationServiceEnabled()) {
       if (mounted) showToast(context, 'Turn on Location to record your walk.');
@@ -61,14 +195,23 @@ class _ActivityPageState extends State<ActivityPage>
       }
       return;
     }
+    if (_walkTracker.isSupported) {
+      await ReminderNotifications.instance.requestPermission();
+      await _walkTracker.startOrResume(appState.active.name);
+      return;
+    }
     try {
       final initial = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+          accuracy: LocationAccuracy.bestForNavigation,
         ),
       ).timeout(const Duration(seconds: 25));
-      if (initial.accuracy <= 75) {
-        _routePoints.add(LatLng(initial.latitude, initial.longitude));
+      _lastGpsAccuracyMeters = initial.accuracy;
+      if (initial.accuracy <= 30) {
+        final p = LatLng(initial.latitude, initial.longitude);
+        _lastAcceptedPosition = initial;
+        _smoothedAnchor = p;
+        if (_routePoints.isEmpty) _routePoints.add(p);
       }
     } catch (_) {
       if (mounted) {
@@ -76,55 +219,63 @@ class _ActivityPageState extends State<ActivityPage>
       }
       return;
     }
+    _walkSegmentStart = DateTime.now();
     setState(() {
       _isWalking = true;
     });
     await _positionSubscription?.cancel();
-    _positionSubscription =
-        Geolocator.getPositionStream(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.bestForNavigation,
-            distanceFilter: 4,
-          ),
-        ).listen((position) {
-          if (!mounted || position.accuracy > 50) return;
-          final point = LatLng(position.latitude, position.longitude);
-          if (_routePoints.isNotEmpty) {
-            final previous = _routePoints.last;
-            final meters = Geolocator.distanceBetween(
-              previous.latitude,
-              previous.longitude,
-              point.latitude,
-              point.longitude,
-            );
-            if (meters < 3 || meters > 150) return;
-            _distanceWalkedKm += meters / 1000;
-            _stepsWalked += (meters * 1.25).round();
-          }
-          _routePoints.add(point);
-          if (mounted) setState(() {});
-        });
+    _positionSubscription = Geolocator.getPositionStream(
+      locationSettings: _walkLocationSettings(),
+    ).listen(_handleWalkPosition);
     _walkTimer?.cancel();
     _walkTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) return;
+      if (!mounted || _walkSegmentStart == null) return;
       setState(() {
-        _secondsWalked++;
+        _secondsWalked = _accumulatedSeconds +
+            DateTime.now().difference(_walkSegmentStart!).inSeconds;
       });
     });
   }
 
   void _pauseWalk() {
+    if (_walkTracker.isSupported) {
+      _walkTracker.pause();
+      return;
+    }
     _walkTimer?.cancel();
-    _positionSubscription?.pause();
+    _positionSubscription?.cancel();
+    _positionSubscription = null;
+    if (_walkSegmentStart != null) {
+      _accumulatedSeconds +=
+          DateTime.now().difference(_walkSegmentStart!).inSeconds;
+      _secondsWalked = _accumulatedSeconds;
+    }
+    _walkSegmentStart = null;
+    // Reset anchor so resuming later does not connect a straight line across a pause gap.
+    _lastAcceptedPosition = null;
+    _smoothedAnchor = null;
     setState(() {
       _isWalking = false;
+      _currentSpeedKmh = 0.0;
     });
   }
 
   void _finishWalk() {
+    if (_walkTracker.isSupported) {
+      _secondsWalked = _walkTracker.secondsWalked;
+      _distanceWalkedKm = _walkTracker.distanceKm;
+    }
     _walkTimer?.cancel();
     _positionSubscription?.cancel();
     _positionSubscription = null;
+    if (_walkSegmentStart != null) {
+      _accumulatedSeconds +=
+          DateTime.now().difference(_walkSegmentStart!).inSeconds;
+      _secondsWalked = _accumulatedSeconds;
+    }
+    _walkSegmentStart = null;
+    _lastAcceptedPosition = null;
+    _smoothedAnchor = null;
     final mins = (_secondsWalked / 60).ceil();
     final dist = _distanceWalkedKm.toStringAsFixed(2);
     final pet = appState.active;
@@ -144,11 +295,17 @@ class _ActivityPageState extends State<ActivityPage>
     );
     appState.addEvent(newEvent);
 
+    if (_walkTracker.isSupported) {
+      _walkTracker.finish();
+    }
+
     setState(() {
       _isWalking = false;
       _secondsWalked = 0;
+      _accumulatedSeconds = 0;
       _distanceWalkedKm = 0.0;
-      _stepsWalked = 0;
+      _currentSpeedKmh = 0.0;
+      _lastGpsAccuracyMeters = null;
     });
 
     showDialog<void>(
@@ -518,7 +675,52 @@ class _ActivityPageState extends State<ActivityPage>
 
               const SizedBox(height: 24),
 
-              // Metrics row: Distance, Steps, Calorie burn
+              const SizedBox(height: 10),
+              if (_isWalking || _lastGpsAccuracyMeters != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF242E3D)
+                          : AppColors.sandSoft,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.gps_fixed_rounded,
+                          size: 13,
+                          color: (_lastGpsAccuracyMeters ?? 99) <= 20
+                              ? const Color(0xFF10B981)
+                              : Colors.amber,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _lastGpsAccuracyMeters == null
+                              ? 'Acquiring accurate GPS…'
+                              : _lastGpsAccuracyMeters! <= 25
+                                  ? 'GPS locked (±${_lastGpsAccuracyMeters!.round()}m) · Pace ${_currentSpeedKmh.toStringAsFixed(1)} km/h'
+                                  : 'Weak GPS (±${_lastGpsAccuracyMeters!.round()}m) — move outdoors',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: isDark
+                                ? const Color(0xFFCBD5E1)
+                                : AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+              // Metrics row: Distance, Average speed, Calorie burn
               Row(
                 children: [
                   _metricTile(
@@ -530,9 +732,9 @@ class _ActivityPageState extends State<ActivityPage>
                   ),
                   const SizedBox(width: 10),
                   _metricTile(
-                    _secondsWalked == 0
+                    (_secondsWalked < 5 || _distanceWalkedKm < 0.01)
                         ? '0.0 km/h'
-                        : '${(_distanceWalkedKm * 3600 / _secondsWalked).toStringAsFixed(1)} km/h',
+                        : '${(_distanceWalkedKm * 3600 / _secondsWalked).clamp(0.0, 22.0).toStringAsFixed(1)} km/h',
                     'Average speed',
                     Icons.speed_rounded,
                     AppColors.peach,
@@ -908,19 +1110,35 @@ class _LiveActivityPlace {
   final String id;
   final String name;
   final String kind;
+  final String category;
   final LatLng point;
   final String address;
   final double distanceKm;
+  final String? phone;
+  final String? website;
+  final String? openingHours;
   final bool isCustom;
   const _LiveActivityPlace({
     required this.id,
     required this.name,
     required this.kind,
+    required this.category,
     required this.point,
     required this.address,
     required this.distanceKm,
+    this.phone,
+    this.website,
+    this.openingHours,
     this.isCustom = false,
   });
+}
+
+class _PlaceCategoryMeta {
+  final String key;
+  final String label;
+  final IconData icon;
+  final Color color;
+  const _PlaceCategoryMeta(this.key, this.label, this.icon, this.color);
 }
 
 class NearbyPetPlacesPage extends StatefulWidget {
@@ -940,6 +1158,33 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
   String? _error;
   bool _loading = false;
   int _mode = 0;
+  String _categoryFilter = 'all';
+
+  static const _categoryMetas = <_PlaceCategoryMeta>[
+    _PlaceCategoryMeta('all', 'All', Icons.explore_rounded, Color(0xFF1F2937)),
+    _PlaceCategoryMeta(
+        'pet_park', 'Pet Parks', Icons.park_rounded, Color(0xFF2E7D32)),
+    _PlaceCategoryMeta('pet_grooming', 'Grooming', Icons.content_cut_rounded,
+        Color(0xFF7B1FA2)),
+    _PlaceCategoryMeta('pet_friendly_cafe', 'Pet Cafés',
+        Icons.local_cafe_rounded, Color(0xFFD97706)),
+    _PlaceCategoryMeta('pet_supply_shop', 'Pet Shops',
+        Icons.storefront_rounded, Color(0xFF0284C7)),
+    _PlaceCategoryMeta(
+        'trail', 'Trails', Icons.terrain_rounded, Color(0xFF0F766E)),
+  ];
+
+  static _PlaceCategoryMeta _metaFor(String category) {
+    return _categoryMetas.firstWhere(
+      (m) => m.key == category,
+      orElse: () => const _PlaceCategoryMeta(
+        'other',
+        'Pet Place',
+        Icons.place_rounded,
+        Color(0xFF0284C7),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -957,15 +1202,21 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
 
   List<_LiveActivityPlace> get _visiblePlaces {
     final value = _search.text.trim().toLowerCase();
-    if (value.isEmpty) return _places;
     return _places
         .where(
           (place) =>
-              place.name.toLowerCase().contains(value) ||
-              place.kind.toLowerCase().contains(value) ||
-              place.address.toLowerCase().contains(value),
+              (_categoryFilter == 'all' || place.category == _categoryFilter) &&
+              (value.isEmpty ||
+                  place.name.toLowerCase().contains(value) ||
+                  place.kind.toLowerCase().contains(value) ||
+                  place.address.toLowerCase().contains(value)),
         )
         .toList();
+  }
+
+  int _countForCategory(String key) {
+    if (key == 'all') return _places.length;
+    return _places.where((p) => p.category == key).length;
   }
 
   Future<LatLng> _getLocation() async {
@@ -979,7 +1230,7 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
     if (permission == LocationPermission.denied ||
         permission == LocationPermission.deniedForever) {
       throw StateError(
-        'Allow location access to find nearby parks and trails.',
+        'Allow location access to find nearby pet places.',
       );
     }
     final position =
@@ -996,57 +1247,6 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
     return LatLng(position.latitude, position.longitude);
   }
 
-  Future<http.Response?> _fetchPlaces(LatLng center) async {
-    const radius = 15000;
-    final query =
-        '[out:json][timeout:10];('
-        'nwr["leisure"="dog_park"](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["amenity"="cafe"]["dog"~"yes|designated|permissive|leashed",i](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["amenity"="cafe"]["pets"~"yes|allowed|leashed",i](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["amenity"="cafe"]["name"~"pet|paw|dog|cat",i](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["highway"="trailhead"](around:$radius,${center.latitude},${center.longitude});'
-        'nwr["route"~"hiking|foot|dog_walking",i](around:$radius,${center.latitude},${center.longitude});'
-        ');out center tags 100;';
-    for (final endpoint in const [
-      'https://overpass-api.de/api/interpreter',
-      'https://overpass.nchc.org.tw/api/interpreter',
-      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-      'https://overpass.private.coffee/api/interpreter',
-    ]) {
-      try {
-        final response = await http
-            .post(
-              Uri.parse(endpoint),
-              headers: const {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Accept': 'application/json',
-              },
-              body: {'data': query},
-            )
-            .timeout(const Duration(seconds: 10));
-        if (response.statusCode == 200 &&
-            response.body.trimLeft().startsWith('{')) {
-          return response;
-        }
-      } catch (_) {
-        // Public Overpass servers can time out independently.
-      }
-    }
-    return null;
-  }
-
-  Future<bool> _hasInternetConnection() async {
-    if (kIsWeb) return true;
-    try {
-      final response = await http
-          .get(Uri.parse('https://www.cloudflare.com/cdn-cgi/trace'))
-          .timeout(const Duration(seconds: 4));
-      return response.statusCode >= 200 && response.statusCode < 500;
-    } catch (_) {
-      return false;
-    }
-  }
-
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -1057,159 +1257,51 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
     try {
       final center = await _getLocation();
       if (mounted) setState(() => _center = center);
-
-      // Prefer the preloaded D1 places so the map opens quickly even while
-      // public Overpass servers are busy. Live search remains the fallback.
-      try {
-        final cached = await _placesApi.load(
-          latitude: center.latitude,
-          longitude: center.longitude,
-          categories: const ['dog_park', 'pet_cafe', 'trail'],
-        );
-        if (cached.isNotEmpty) {
-          final saved = cached
-              .map(
-                (place) => _LiveActivityPlace(
-                  id: place.id,
-                  name: place.name,
-                  kind: switch (place.category) {
-                    'dog_park' => 'Dog park',
-                    'pet_cafe' => 'Pet-friendly cafe',
-                    _ => 'Walking trail',
-                  },
-                  point: LatLng(place.latitude, place.longitude),
-                  address: place.address.isEmpty
-                      ? 'Address not listed'
-                      : place.address,
-                  distanceKm: place.distanceKm,
-                  isCustom: place.source == 'custom',
-                ),
-              )
-              .toList();
-          if (!mounted) return;
-          setState(() {
-            _center = center;
-            _places = saved;
-            _selectedId = saved.first.id;
-            _error = null;
-          });
-          return;
-        }
-      } catch (_) {
-        // Try live OpenStreetMap search if the saved cache is unavailable.
-      }
-
-      final response = await _fetchPlaces(center);
-      if (response == null) {
-        try {
-          final cached = await _placesApi.load(
-            latitude: center.latitude,
-            longitude: center.longitude,
-            categories: const ['dog_park', 'pet_cafe', 'trail'],
-          );
-          if (cached.isNotEmpty) {
-            final saved = cached
-                .map(
-                  (place) => _LiveActivityPlace(
-                    id: place.id,
-                    name: place.name,
-                    kind: switch (place.category) {
-                      'dog_park' => 'Dog park',
-                      'pet_cafe' => 'Pet-friendly cafe',
-                      _ => 'Walking trail',
-                    },
-                    point: LatLng(place.latitude, place.longitude),
-                    address: place.address.isEmpty
-                        ? 'Address not listed'
-                        : place.address,
-                    distanceKm: place.distanceKm,
-                    isCustom: place.source == 'custom',
-                  ),
-                )
-                .toList();
-            if (!mounted) return;
-            setState(() {
-              _center = center;
-              _places = saved;
-              _selectedId = saved.first.id;
-              _error = null;
-            });
-            return;
-          }
-        } catch (_) {
-          // Continue to the network-status message if the saved cache is unavailable.
-        }
-        final online = await _hasInternetConnection();
-        throw StateError(
-          online
-              ? 'OpenStreetMap search is temporarily busy. The map is still available; try the search again shortly.'
-              : 'No internet connection. Connect to Wi-Fi or mobile data, then try again.',
-        );
-      }
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException(
-          'OpenStreetMap returned an unreadable response.',
-        );
-      }
-      final parsed = <_LiveActivityPlace>[];
-      for (final raw
-          in (decoded['elements'] as List? ?? [])
-              .whereType<Map<String, dynamic>>()) {
-        final tags = Map<String, dynamic>.from(raw['tags'] as Map? ?? {});
-        final lat = (raw['lat'] ?? (raw['center'] as Map?)?['lat']) as num?;
-        final lon = (raw['lon'] ?? (raw['center'] as Map?)?['lon']) as num?;
-        if (lat == null || lon == null) continue;
-        final point = LatLng(lat.toDouble(), lon.toDouble());
-        final distance =
-            Geolocator.distanceBetween(
-              center.latitude,
-              center.longitude,
-              point.latitude,
-              point.longitude,
-            ) /
-            1000;
-        final kind = tags['leisure'] == 'dog_park'
-            ? 'Dog park'
-            : tags['highway'] == 'trailhead'
-            ? 'Trailhead'
-            : tags['route'] == 'hiking'
-            ? 'Hiking trail'
-            : 'Park';
-        final street = tags['addr:street']?.toString();
-        final city =
-            (tags['addr:city'] ??
-                    tags['addr:town'] ??
-                    tags['addr:municipality'])
-                ?.toString();
-        final address = [street, city]
-            .whereType<String>()
-            .where((part) => part.trim().isNotEmpty)
-            .join(', ');
-        parsed.add(
-          _LiveActivityPlace(
-            id: '${raw['type']}/${raw['id']}',
-            name: (tags['name'] ?? kind).toString(),
-            kind: kind,
-            point: point,
-            address: address.isEmpty ? 'Address not listed' : address,
-            distanceKm: distance,
-          ),
-        );
-      }
-      parsed.sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
+      final saved = await _placesApi.loadCustomActivityPlaces(
+        latitude: center.latitude,
+        longitude: center.longitude,
+      );
+      final places = saved
+          .map(
+            (place) => _LiveActivityPlace(
+              id: place.id,
+              name: place.name,
+              kind: switch (place.category) {
+                'pet_grooming' => 'Pet Grooming',
+                'pet_park' => 'Pet Park',
+                'pet_friendly_cafe' => 'Pet-Friendly Café',
+                'pet_supply_shop' => 'Pet Shop',
+                'trail' => 'Trail',
+                _ => 'Pet Place',
+              },
+              category: place.category,
+              point: LatLng(place.latitude, place.longitude),
+              address: place.address.isEmpty
+                  ? 'Address not listed'
+                  : place.address,
+              distanceKm: place.distanceKm,
+              phone: place.phone,
+              website: place.website,
+              openingHours: place.openingHours,
+              isCustom: true,
+            ),
+          )
+          .toList()
+        ..sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
       if (!mounted) return;
       setState(() {
         _center = center;
-        _places = parsed;
-        _selectedId = parsed.isEmpty ? null : parsed.first.id;
-        if (parsed.isEmpty) {
-          _error = 'No parks or trails were found within 15 km. OpenStreetMap coverage varies by area.';
+        _places = places;
+        _selectedId = places.isEmpty ? null : places.first.id;
+        if (places.isEmpty) {
+          _error = 'No pet places were found within 15 km.';
         }
       });
     } catch (error) {
       if (mounted) {
-        final message = error.toString().replaceFirst('Bad state: ', '');
+        final message = error is TimeoutException
+            ? 'Places took too long to load. Check your connection and try again.'
+            : error.toString().replaceFirst('Bad state: ', '');
         setState(() => _error = message);
       }
     } finally {
@@ -1234,97 +1326,297 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
     );
   }
 
+  Future<void> _call(_LiveActivityPlace place) async {
+    final phone = place.phone;
+    if (phone == null || phone.trim().isEmpty) return;
+    final uri = Uri(
+      scheme: 'tel',
+      path: phone.replaceAll(RegExp(r'[^\d+]'), ''),
+    );
+    if (!await launchUrl(uri) && mounted) {
+      showToast(context, 'Could not open the phone app.');
+    }
+  }
+
+  Future<void> _openWebsite(_LiveActivityPlace place) async {
+    final site = place.website;
+    if (site == null || site.trim().isEmpty) return;
+    final raw = site.startsWith('http') ? site : 'https://$site';
+    final uri = Uri.tryParse(raw);
+    if (uri != null &&
+        await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      return;
+    }
+    if (mounted) showToast(context, 'Could not open this website.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final places = _visiblePlaces;
+    final cardSurface = isDark ? const Color(0xFF1A222D) : Colors.white;
+    final headerBorder = isDark ? const Color(0xFF2A3444) : AppColors.line;
+    final visibleCategories = _categoryMetas.where(
+      (m) => m.key != 'trail' || _countForCategory('trail') > 0,
+    );
+
     final content = Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            child: Column(
-              children: [
-                TextField(
-                  controller: _search,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: 'Search parks and trails',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    filled: true,
-                    fillColor: isDark
-                        ? const Color(0xFF1E2632)
-                        : AppColors.sandSoft,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(15),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _loading ? null : _load,
-                        icon: _loading
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.my_location_rounded),
-                        label: Text(
-                          _loading
-                              ? 'Searching nearby…'
-                              : 'Find places within 15 km',
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          decoration: BoxDecoration(
+            color: cardSurface,
+            border: Border(bottom: BorderSide(color: headerBorder)),
+          ),
+          child: Column(
+            children: [
+              // Search + Refresh + Map/List Toggle
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _search,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        hintText: 'Search parks, cafés, grooming…',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                        suffixIcon: _search.text.isEmpty
+                            ? null
+                            : IconButton(
+                                onPressed: () {
+                                  _search.clear();
+                                  setState(() {});
+                                },
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                              ),
+                        filled: true,
+                        fillColor: isDark
+                            ? const Color(0xFF242E3B)
+                            : AppColors.sandSoft,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    SegmentedButton<int>(
-                      segments: const [
-                        ButtonSegment(value: 0, icon: Icon(Icons.map_outlined)),
-                        ButtonSegment(value: 1, icon: Icon(Icons.list_rounded)),
-                      ],
-                      selected: {_mode},
-                      showSelectedIcon: false,
-                      onSelectionChanged: (value) =>
-                          setState(() => _mode = value.first),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: 'Refresh within 15 km',
+                    child: FilledButton.tonal(
+                      onPressed: _loading ? null : _load,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: isDark
+                            ? const Color(0xFF242E3B)
+                            : AppColors.blueSoft,
+                        foregroundColor:
+                            isDark ? Colors.white : AppColors.ink,
+                        minimumSize: const Size(46, 46),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: _loading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.my_location_rounded, size: 20),
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF242E3B)
+                          : AppColors.sandSoft,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    padding: const EdgeInsets.all(3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _modePill(
+                          icon: Icons.map_rounded,
+                          selected: _mode == 0,
+                          isDark: isDark,
+                          onTap: () => setState(() => _mode = 0),
+                        ),
+                        _modePill(
+                          icon: Icons.format_list_bulleted_rounded,
+                          selected: _mode == 1,
+                          isDark: isDark,
+                          onTap: () => setState(() => _mode = 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+
+              // Redesigned Horizontal Category Pill Bar
+              SizedBox(
+                height: 38,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final meta in visibleCategories)
+                      _buildCategoryPill(meta, isDark),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-              child: Text(
-                _error!,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: _error!.startsWith('No internet')
-                      ? AppColors.alertDot
-                      : AppColors.muted,
-                ),
+        ),
+        if (_error != null)
+          Container(
+            width: double.infinity,
+            color: isDark ? const Color(0xFF1A222D) : AppColors.sandSoft,
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 10),
+            child: Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: _error!.startsWith('No internet')
+                    ? AppColors.alertDot
+                    : AppColors.muted,
               ),
             ),
-          Expanded(
-            child: _mode == 0 ? _buildMap(places, isDark) : _buildList(places),
           ),
-        ],
-      );
+        Expanded(
+          child: _mode == 0 ? _buildMap(places, isDark) : _buildList(places),
+        ),
+      ],
+    );
     if (widget.embedded) return content;
     return Scaffold(appBar: tailAppBar('Nearby Places'), body: content);
+  }
+
+  Widget _modePill({
+    required IconData icon,
+    required bool selected,
+    required bool isDark,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? (isDark ? AppColors.blue : AppColors.ink)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Icon(
+          icon,
+          size: 18,
+          color: selected
+              ? (isDark ? AppColors.ink : Colors.white)
+              : (isDark ? const Color(0xFF94A3B8) : AppColors.muted),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCategoryPill(_PlaceCategoryMeta meta, bool isDark) {
+    final selected = _categoryFilter == meta.key;
+    final count = _countForCategory(meta.key);
+    final accent =
+        (meta.key == 'all' && isDark) ? AppColors.blue : meta.color;
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: InkWell(
+        onTap: () => setState(() => _categoryFilter = meta.key),
+        borderRadius: BorderRadius.circular(20),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent
+                : (isDark ? const Color(0xFF242E3B) : AppColors.sandSoft),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: selected
+                  ? accent
+                  : (isDark ? const Color(0xFF334152) : AppColors.line),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                meta.icon,
+                size: 15,
+                color: selected
+                    ? (isDark && meta.key == 'all'
+                        ? AppColors.ink
+                        : Colors.white)
+                    : accent,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                meta.label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  color: selected
+                      ? (isDark && meta.key == 'all'
+                          ? AppColors.ink
+                          : Colors.white)
+                      : (isDark ? Colors.white : AppColors.ink),
+                ),
+              ),
+              if (count > 0) ...[
+                const SizedBox(width: 5),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? Colors.black.withAlpha(35)
+                        : accent.withAlpha(30),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: selected
+                          ? (isDark && meta.key == 'all'
+                              ? AppColors.ink
+                              : Colors.white)
+                          : accent,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildMap(List<_LiveActivityPlace> places, bool isDark) {
     final center = _center;
     if (center == null) {
       return _emptyState(
-        'Tap “Find places within 15 km” to use your location.',
+        'Tap the location button above to find pet places within 15 km.',
       );
     }
     return FlutterMap(
@@ -1332,8 +1624,7 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
       options: MapOptions(initialCenter: center, initialZoom: 13),
       children: [
         TileLayer(
-          urlTemplate:
-              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+          urlTemplate: cartoTileUrlTemplate,
           subdomains: const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.example.daily_tail',
           maxZoom: 19,
@@ -1344,25 +1635,55 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
               point: center,
               width: 40,
               height: 40,
-              child: const Icon(
-                Icons.my_location_rounded,
-                color: Colors.blue,
-                size: 30,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.blue.withAlpha(45),
+                  shape: BoxShape.circle,
+                ),
+                child: const Center(
+                  child: Icon(
+                    Icons.my_location_rounded,
+                    color: Colors.blue,
+                    size: 24,
+                  ),
+                ),
               ),
             ),
             for (final place in places)
               Marker(
                 point: place.point,
-                width: 44,
-                height: 48,
+                width: _selectedId == place.id ? 48 : 38,
+                height: _selectedId == place.id ? 48 : 38,
                 child: GestureDetector(
                   onTap: () => _select(place),
-                  child: Icon(
-                    Icons.location_on_rounded,
-                    size: _selectedId == place.id ? 42 : 34,
-                    color: _selectedId == place.id
-                        ? AppColors.alertDot
-                        : AppColors.goalDot,
+                  child: Builder(
+                    builder: (context) {
+                      final meta = _metaFor(place.category);
+                      final isSel = _selectedId == place.id;
+                      return AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        decoration: BoxDecoration(
+                          color: isSel ? AppColors.alertDot : meta.color,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white,
+                            width: isSel ? 3 : 2,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withAlpha(65),
+                              blurRadius: isSel ? 8 : 4,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          meta.icon,
+                          color: Colors.white,
+                          size: isSel ? 22 : 17,
+                        ),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -1382,19 +1703,50 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
             ),
           ],
         ),
+        Align(
+          alignment: Alignment.topRight,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Material(
+              color: isDark ? const Color(0xFF1F222A) : Colors.white,
+              elevation: 3,
+              shape: const CircleBorder(),
+              child: IconButton(
+                tooltip: 'Re-center map',
+                onPressed: () => _mapController.move(center, 13.5),
+                icon: Icon(
+                  Icons.my_location_rounded,
+                  color: isDark ? Colors.white : AppColors.ink,
+                ),
+              ),
+            ),
+          ),
+        ),
         if (places.isNotEmpty)
           Align(
             alignment: Alignment.bottomCenter,
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 118),
-                child: _ActivityPlaceCard(
-                  place: places.firstWhere(
-                    (place) => place.id == _selectedId,
-                    orElse: () => places.first,
+                constraints: const BoxConstraints(maxHeight: 168),
+                child: SingleChildScrollView(
+                  child: _ActivityPlaceCard(
+                    place: places.firstWhere(
+                      (place) => place.id == _selectedId,
+                      orElse: () => places.first,
+                    ),
+                    meta: _metaFor(
+                      places
+                          .firstWhere(
+                            (place) => place.id == _selectedId,
+                            orElse: () => places.first,
+                          )
+                          .category,
+                    ),
+                    onDirections: _directions,
+                    onCall: _call,
+                    onWebsite: _openWebsite,
                   ),
-                  onDirections: _directions,
                 ),
               ),
             ),
@@ -1406,17 +1758,20 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
   Widget _buildList(List<_LiveActivityPlace> places) {
     if (places.isEmpty) {
       return _emptyState(
-        _error ?? 'Find nearby parks and trails to see results.',
+        _error ?? 'No pet places match your current filter.',
       );
     }
     return ListView.builder(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
       itemCount: places.length,
       itemBuilder: (context, index) {
         final place = places[index];
         return _ActivityPlaceCard(
           place: place,
+          meta: _metaFor(place.category),
           onDirections: _directions,
+          onCall: _call,
+          onWebsite: _openWebsite,
           onTap: () {
             setState(() => _mode = 0);
             _select(place);
@@ -1443,68 +1798,232 @@ class _NearbyPetPlacesPageState extends State<NearbyPetPlacesPage> {
 
 class _ActivityPlaceCard extends StatelessWidget {
   final _LiveActivityPlace place;
+  final _PlaceCategoryMeta meta;
   final ValueChanged<_LiveActivityPlace> onDirections;
+  final ValueChanged<_LiveActivityPlace>? onCall;
+  final ValueChanged<_LiveActivityPlace>? onWebsite;
   final VoidCallback? onTap;
 
   const _ActivityPlaceCard({
     required this.place,
+    required this.meta,
     required this.onDirections,
+    this.onCall,
+    this.onWebsite,
     this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1B222C) : Colors.white;
+    final border = isDark ? const Color(0xFF2B3444) : AppColors.line;
+    final textFg = isDark ? Colors.white : AppColors.ink;
+    final mutedFg = isDark ? const Color(0xFF94A3B8) : AppColors.muted;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: border),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(isDark ? 45 : 10),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         child: Padding(
           padding: const EdgeInsets.all(14),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(
-                Icons.park_outlined,
-                color: AppColors.goalDot,
-                size: 28,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      place.name,
-                      style: const TextStyle(fontWeight: FontWeight.w800),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: meta.color.withAlpha(32),
+                      borderRadius: BorderRadius.circular(13),
                     ),
-                    if (place.isCustom)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 2),
-                        child: Text(
-                          'Custom listing',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
+                    child: Icon(meta.icon, color: meta.color, size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                place.name,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 15,
+                                  color: textFg,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? const Color(0xFF263141)
+                                    : AppColors.sandSoft,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${place.distanceKm.toStringAsFixed(1)} km',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: textFg,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: meta.color.withAlpha(24),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            place.kind,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: meta.color,
+                            ),
                           ),
                         ),
-                      ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${place.kind} · ${place.distanceKm.toStringAsFixed(1)} km · ${place.address}',
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.location_on_outlined, size: 15, color: mutedFg),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      place.address,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 12,
+                      style: TextStyle(color: mutedFg, fontSize: 12.5),
+                    ),
+                  ),
+                ],
+              ),
+              if (place.openingHours != null &&
+                  place.openingHours!.trim().isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(Icons.schedule_rounded, size: 14, color: mutedFg),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        place.openingHours!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: mutedFg, fontSize: 12),
                       ),
                     ),
                   ],
                 ),
-              ),
-              IconButton(
-                tooltip: 'Directions',
-                onPressed: () => onDirections(place),
-                icon: const Icon(Icons.directions_rounded),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () => onDirections(place),
+                    icon: const Icon(Icons.directions_rounded, size: 16),
+                    label: const Text(
+                      'Directions',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: meta.color.withAlpha(28),
+                      foregroundColor: meta.color,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  if (place.phone != null && place.phone!.trim().isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () => onCall?.call(place),
+                      icon: const Icon(Icons.call_rounded, size: 15),
+                      label: const Text(
+                        'Call',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: textFg,
+                        side: BorderSide(color: border),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  if (place.website != null && place.website!.trim().isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () => onWebsite?.call(place),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                      label: const Text(
+                        'Website',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: textFg,
+                        side: BorderSide(color: border),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -1514,14 +2033,28 @@ class _ActivityPlaceCard extends StatelessWidget {
   }
 }
 
-class _WalkRouteMap extends StatelessWidget {
+class _WalkRouteMap extends StatefulWidget {
   final List<LatLng> points;
   const _WalkRouteMap({required this.points});
 
   @override
+  State<_WalkRouteMap> createState() => _WalkRouteMapState();
+}
+
+class _WalkRouteMapState extends State<_WalkRouteMap> {
+  final MapController _mapController = MapController();
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final bounds = LatLngBounds.fromPoints(points);
+    final bounds = LatLngBounds.fromPoints(widget.points);
     return FlutterMap(
+      mapController: _mapController,
       options: MapOptions(
         initialCameraFit: CameraFit.bounds(
           bounds: bounds,
@@ -1530,21 +2063,24 @@ class _WalkRouteMap extends StatelessWidget {
       ),
       children: [
         TileLayer(
-          urlTemplate:
-              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+          urlTemplate: cartoTileUrlTemplate,
           subdomains: const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.example.daily_tail',
           maxZoom: 19,
         ),
         PolylineLayer(
           polylines: [
-            Polyline(points: points, color: AppColors.goalDot, strokeWidth: 5),
+            Polyline(
+              points: widget.points,
+              color: AppColors.goalDot,
+              strokeWidth: 5,
+            ),
           ],
         ),
         MarkerLayer(
           markers: [
             Marker(
-              point: points.first,
+              point: widget.points.first,
               width: 34,
               height: 34,
               child: const Icon(
@@ -1554,7 +2090,7 @@ class _WalkRouteMap extends StatelessWidget {
               ),
             ),
             Marker(
-              point: points.last,
+              point: widget.points.last,
               width: 34,
               height: 34,
               child: const Icon(
@@ -1578,6 +2114,32 @@ class _WalkRouteMap extends StatelessWidget {
               onTap: () => launchUrl(Uri.parse('https://carto.com/attributions')),
             ),
           ],
+        ),
+        Align(
+          alignment: Alignment.topRight,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Material(
+              color: Colors.white,
+              elevation: 3,
+              shape: const CircleBorder(),
+              child: IconButton(
+                tooltip: 'Re-center route',
+                onPressed: () {
+                  _mapController.fitCamera(
+                    CameraFit.bounds(
+                      bounds: bounds,
+                      padding: const EdgeInsets.all(36),
+                    ),
+                  );
+                },
+                icon: const Icon(
+                  Icons.my_location_rounded,
+                  color: AppColors.ink,
+                ),
+              ),
+            ),
+          ),
         ),
       ],
     );

@@ -37,6 +37,7 @@ migrate_working_dir/
 .env
 .env.*
 !.env.example
+carto_api_key.txt
 .dev.vars
 .dev.vars.*
 **/.dev.vars

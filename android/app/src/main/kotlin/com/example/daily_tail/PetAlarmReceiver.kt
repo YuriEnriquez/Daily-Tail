@@ -40,8 +40,10 @@ class PetAlarmReceiver : BroadcastReceiver() {
                 putExtra("alarm_id", id)
                 putExtra("title", prefs.getString("alarm.$id.title", "Pet reminder"))
                 putExtra("pet", prefs.getString("alarm.$id.pet", ""))
+                putExtra("reminder_id", prefs.getString("alarm.$id.reminderId", ""))
                 putExtra("sound", prefs.getString("alarm.$id.sound", "default"))
                 putExtra("intensity", prefs.getString("alarm.$id.intensity", "normal"))
+                putExtra("vibrate", prefs.getBoolean("alarm.$id.vibrate", true))
             }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)

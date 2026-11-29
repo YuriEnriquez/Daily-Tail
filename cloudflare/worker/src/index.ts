@@ -61,7 +61,7 @@ function json(data: unknown, status = 200, origin: string | null = null): Respon
 
 function corsPreflight(origin: string | null): Response {
   const headers = new Headers({
-    "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin",
@@ -98,6 +98,19 @@ interface CustomNearbyPlaceRow {
   website: string | null;
   opening_hours: string | null;
   emergency_vet: number;
+  updated_at: string;
+}
+
+interface CustomNearbyActivityRow {
+  place_id: string;
+  name: string;
+  category: string;
+  latitude: number;
+  longitude: number;
+  address: string;
+  phone: string | null;
+  website: string | null;
+  opening_hours: string | null;
   updated_at: string;
 }
 
@@ -227,6 +240,443 @@ async function customVets(url: URL, env: Env, origin: string | null): Promise<Re
     .filter((place) => place.distanceMeters <= radiusMeters)
     .sort((a, b) => a.distanceMeters - b.distanceMeters);
   return json({ source: "custom-vet-database", places }, 200, origin);
+}
+
+async function customActivityPlaces(url: URL, env: Env, origin: string | null): Promise<Response> {
+  const latitude = Number(url.searchParams.get("lat"));
+  const longitude = Number(url.searchParams.get("lon"));
+  const radiusMeters = Math.min(15_000, Math.max(100, Number(url.searchParams.get("radius") ?? 15_000)));
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+      !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+      !Number.isFinite(radiusMeters)) {
+    return json({ error: "Valid latitude and longitude are required." }, 400, origin);
+  }
+  const latDelta = radiusMeters / 111_000;
+  const lonDelta = radiusMeters / (111_000 * Math.max(0.1, Math.cos(latitude * Math.PI / 180)));
+  const result = await env.DB.prepare(
+    `SELECT place_id, name, category, latitude, longitude, address, phone, website,
+      opening_hours, updated_at FROM custom_nearby_activity
+     WHERE latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ? LIMIT 1000`,
+  ).bind(latitude - latDelta, latitude + latDelta, longitude - lonDelta, longitude + lonDelta)
+    .all<CustomNearbyActivityRow>();
+  const places = result.results
+    .map((place) => ({
+      id: `custom-activity/${place.place_id}`,
+      source: "custom-activity-database",
+      name: place.name,
+      category: place.category,
+      latitude: place.latitude,
+      longitude: place.longitude,
+      address: place.address,
+      phone: place.phone,
+      website: place.website,
+      openingHours: place.opening_hours,
+      updatedAt: place.updated_at,
+      distanceMeters: distanceMeters(latitude, longitude, place.latitude, place.longitude),
+    }))
+    .filter((place) => place.distanceMeters <= radiusMeters)
+    .sort((a, b) => a.distanceMeters - b.distanceMeters);
+  return json({ source: "custom-activity-database", places }, 200, origin);
+}
+
+interface GoodiesShopRow {
+  shop_id: string;
+  name: string;
+  location: string;
+  description: string;
+  is_official: number;
+  badge: string;
+  sort_order: number;
+}
+
+interface GoodiesProductRow {
+  product_id: string;
+  shop_id: string;
+  name: string;
+  category: string;
+  description: string;
+  details: string;
+  package_size: string;
+  image_asset: string;
+  product_url: string;
+  price: number;
+  original_price: number;
+  in_stock: number;
+  badge: string | null;
+  seller_name: string;
+  seller_location: string;
+  is_official_seller: number;
+  sort_order: number;
+}
+
+interface GoodiesReviewRow {
+  review_id: string;
+  product_id: string;
+  reviewer_name: string;
+  pet_info: string;
+  rating: number;
+  comment: string;
+  tags_json: string;
+  created_at: string;
+}
+
+async function listGoodiesProducts(env: Env, origin: string | null): Promise<Response> {
+  const [shopResult, productResult, reviewResult] = await Promise.all([
+    env.DB.prepare(
+      `SELECT shop_id, name, location, description, is_official, badge, sort_order
+       FROM goodies_shops
+       ORDER BY sort_order ASC, name ASC`,
+    ).all<GoodiesShopRow>(),
+    env.DB.prepare(
+      `SELECT p.product_id, COALESCE(p.shop_id, 'daily-tail-haven') AS shop_id,
+        p.name, p.category, p.description, p.details, p.package_size, p.image_asset,
+        p.product_url, p.price, p.original_price, p.in_stock, p.badge,
+        COALESCE(s.name, p.seller_name) AS seller_name,
+        COALESCE(s.location, p.seller_location) AS seller_location,
+        COALESCE(s.is_official, p.is_official_seller) AS is_official_seller,
+        p.sort_order
+       FROM goodies_products p
+       LEFT JOIN goodies_shops s ON s.shop_id = p.shop_id
+       ORDER BY p.sort_order ASC, p.name ASC`,
+    ).all<GoodiesProductRow>(),
+    env.DB.prepare(
+      `SELECT review_id, product_id, reviewer_name, pet_info, rating, comment, tags_json, created_at
+       FROM goodies_product_reviews
+       ORDER BY created_at DESC`,
+    ).all<GoodiesReviewRow>(),
+  ]);
+
+  const reviewsByProduct = new Map<string, Array<{
+    id: string;
+    reviewerName: string;
+    petInfo: string;
+    rating: number;
+    date: string;
+    comment: string;
+    tags: string[];
+  }>>();
+
+  for (const row of reviewResult.results) {
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(row.tags_json);
+      if (Array.isArray(parsed)) {
+        tags = parsed.map((v) => String(v));
+      }
+    } catch {
+      tags = [];
+    }
+    const list = reviewsByProduct.get(row.product_id) ?? [];
+    list.push({
+      id: row.review_id,
+      reviewerName: row.reviewer_name,
+      petInfo: row.pet_info,
+      rating: row.rating,
+      date: row.created_at,
+      comment: row.comment,
+      tags,
+    });
+    reviewsByProduct.set(row.product_id, list);
+  }
+
+  const products = productResult.results.map((row) => {
+    const reviews = reviewsByProduct.get(row.product_id) ?? [];
+    const avgRating = reviews.length === 0
+      ? 0
+      : reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length;
+    return {
+      id: row.product_id,
+      shopId: row.shop_id,
+      name: row.name,
+      category: row.category,
+      description: row.description,
+      details: row.details,
+      packageSize: row.package_size,
+      imageAsset: row.image_asset,
+      price: row.price,
+      originalPrice: row.original_price,
+      inStock: row.in_stock === 1,
+      badge: row.badge,
+      sellerName: row.seller_name,
+      sellerLocation: row.seller_location,
+      isOfficialSeller: row.is_official_seller === 1,
+      rating: avgRating,
+      reviewCount: reviews.length,
+      reviews,
+    };
+  });
+
+  const shops = shopResult.results.map((shop) => {
+    const shopProducts = products.filter((p) => p.shopId === shop.shop_id);
+    return {
+      id: shop.shop_id,
+      name: shop.name,
+      location: shop.location,
+      description: shop.description,
+      isOfficial: shop.is_official === 1,
+      badge: shop.badge,
+      productCount: shopProducts.length,
+    };
+  });
+
+  return json({ source: "goodies-d1-database", shops, products }, 200, origin);
+}
+
+async function createGoodiesReview(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "A JSON review body is required." }, 400, origin);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ error: "Invalid review payload." }, 400, origin);
+  }
+  const payload = body as Record<string, unknown>;
+  const productId = String(payload.productId ?? "").trim();
+  const reviewerName = String(payload.reviewerName ?? "").trim().slice(0, 80);
+  const petInfo = String(payload.petInfo ?? "").trim().slice(0, 120);
+  const comment = String(payload.comment ?? "").trim().slice(0, 1000);
+  const rating = Number(payload.rating ?? 0);
+  const tags = Array.isArray(payload.tags)
+    ? payload.tags.map((v) => String(v).trim()).filter(Boolean).slice(0, 6)
+    : [];
+
+  if (!productId || !reviewerName || !comment || !Number.isFinite(rating) || rating < 1 || rating > 5) {
+    return json({ error: "Product, name, rating (1-5), and comment are required." }, 400, origin);
+  }
+
+  const product = await env.DB.prepare(
+    "SELECT product_id FROM goodies_products WHERE product_id = ?",
+  ).bind(productId).first<{ product_id: string }>();
+  if (!product) {
+    return json({ error: "Product not found." }, 404, origin);
+  }
+
+  const reviewId = `rev_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(
+    `INSERT INTO goodies_product_reviews (review_id, product_id, firebase_uid, reviewer_name, pet_info, rating, comment, tags_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    reviewId,
+    productId,
+    claims.sub!,
+    reviewerName,
+    petInfo,
+    rating,
+    comment,
+    JSON.stringify(tags),
+  ).run();
+
+  return json({
+    review: {
+      id: reviewId,
+      productId,
+      reviewerName,
+      petInfo,
+      rating,
+      date: new Date().toISOString(),
+      comment,
+      tags,
+    },
+  }, 201, origin);
+}
+
+interface GoodiesMessageRow {
+  message_id: string;
+  shop_id: string;
+  sender_role: string;
+  message_text: string;
+  product_id: string | null;
+  created_at: string;
+}
+
+async function listGoodiesMessages(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const { results } = await env.DB.prepare(
+    `SELECT message_id, shop_id, sender_role, message_text, product_id, created_at
+     FROM goodies_shop_messages
+     WHERE firebase_uid = ?
+     ORDER BY created_at ASC`,
+  ).bind(claims.sub!).all<GoodiesMessageRow>();
+
+  return json({
+    messages: results.map((row) => ({
+      id: row.message_id,
+      shopId: row.shop_id,
+      senderRole: row.sender_role,
+      text: row.message_text,
+      productId: row.product_id,
+      createdAt: row.created_at,
+    })),
+  }, 200, origin);
+}
+
+async function sendGoodiesMessage(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "A JSON message body is required." }, 400, origin);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ error: "Invalid message payload." }, 400, origin);
+  }
+  const payload = body as Record<string, unknown>;
+  const shopId = String(payload.shopId ?? "").trim();
+  const text = String(payload.text ?? "").trim().slice(0, 1000);
+  const productId = payload.productId == null ? null : String(payload.productId).trim() || null;
+
+  if (!shopId || !text) {
+    return json({ error: "Shop and message text are required." }, 400, origin);
+  }
+
+  const shop = await env.DB.prepare(
+    "SELECT shop_id FROM goodies_shops WHERE shop_id = ?",
+  ).bind(shopId).first<{ shop_id: string }>();
+  if (!shop) {
+    return json({ error: "Shop not found." }, 404, origin);
+  }
+
+  const messageId = `msg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(
+    `INSERT INTO goodies_shop_messages (message_id, shop_id, firebase_uid, sender_role, message_text, product_id)
+     VALUES (?, ?, ?, 'buyer', ?, ?)`,
+  ).bind(messageId, shopId, claims.sub!, text, productId).run();
+
+  return json({
+    message: {
+      id: messageId,
+      shopId,
+      senderRole: "buyer",
+      text,
+      productId,
+      createdAt: new Date().toISOString(),
+    },
+  }, 201, origin);
+}
+
+interface PortalAccountRow {
+  firebase_uid: string;
+  email: string;
+  display_name: string;
+  role: "admin" | "seller";
+  shop_id: string | null;
+  status: "active" | "pending" | "suspended";
+  last_login_at: string;
+  created_at: string;
+}
+
+async function recordPortalLogin(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed = await request.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      body = parsed as Record<string, unknown>;
+    }
+  } catch {
+    body = {};
+  }
+
+  const requestedPortal = body.role === "admin" ? "admin" : "seller";
+  const email = (claims.email ?? "").trim();
+  const displayName = String(body.displayName ?? claims.name ?? "").trim().slice(0, 80);
+  const userAgent = (request.headers.get("User-Agent") ?? "").slice(0, 240);
+  const now = new Date().toISOString();
+
+  const existing = await env.DB.prepare(
+    `SELECT firebase_uid, email, display_name, role, shop_id, status, last_login_at, created_at
+     FROM portal_accounts WHERE firebase_uid = ?`,
+  ).bind(claims.sub!).first<PortalAccountRow>();
+
+  let accountRole: "admin" | "seller" = requestedPortal;
+  let shopId: string | null = null;
+  let status: "active" | "pending" | "suspended" = "active";
+
+  if (!existing) {
+    await env.DB.prepare(
+      `INSERT INTO portal_accounts (firebase_uid, email, display_name, role, status, last_login_at, updated_at)
+       VALUES (?, ?, ?, ?, 'active', ?, ?)`,
+    ).bind(claims.sub!, email, displayName, requestedPortal, now, now).run();
+  } else {
+    accountRole = existing.role;
+    shopId = existing.shop_id;
+    status = existing.status;
+    await env.DB.prepare(
+      `UPDATE portal_accounts
+       SET email = ?,
+           display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+           last_login_at = ?,
+           updated_at = ?
+       WHERE firebase_uid = ?`,
+    ).bind(email, displayName, displayName, now, now, claims.sub!).run();
+  }
+
+  const logId = `plog_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(
+    `INSERT INTO portal_login_logs (log_id, firebase_uid, email, role, portal, user_agent, logged_in_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(logId, claims.sub!, email, accountRole, requestedPortal, userAgent, now).run();
+
+  return json({
+    account: {
+      uid: claims.sub!,
+      email,
+      displayName: displayName || existing?.display_name || "",
+      role: accountRole,
+      portal: requestedPortal,
+      shopId,
+      status,
+      lastLoginAt: now,
+    },
+    logId,
+  }, 200, origin);
+}
+
+async function getPortalAccount(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const account = await env.DB.prepare(
+    `SELECT firebase_uid, email, display_name, role, shop_id, status, last_login_at, created_at
+     FROM portal_accounts WHERE firebase_uid = ?`,
+  ).bind(claims.sub!).first<PortalAccountRow>();
+
+  if (!account) {
+    return json({ account: null }, 200, origin);
+  }
+
+  return json({
+    account: {
+      uid: account.firebase_uid,
+      email: account.email,
+      displayName: account.display_name,
+      role: account.role,
+      shopId: account.shop_id,
+      status: account.status,
+      lastLoginAt: account.last_login_at,
+      createdAt: account.created_at,
+    },
+  }, 200, origin);
 }
 
 async function authenticate(request: Request, env: Env): Promise<FirebaseClaims | null> {
@@ -419,11 +869,70 @@ export default {
         return json({ error: "Custom vet listings are temporarily unavailable." }, 503, origin);
       }
     }
+    if (url.pathname === "/api/activity-places" && request.method === "GET") {
+      try {
+        return await customActivityPlaces(url, env, origin);
+      } catch (_) {
+        return json({ error: "Custom activity places are temporarily unavailable." }, 503, origin);
+      }
+    }
     if (url.pathname === "/api/vet-registry" && request.method === "GET") {
       try {
         return await baiVetRegistry(env, origin);
       } catch (_) {
         return json({ error: "The BAI clinic registry is temporarily unavailable." }, 503, origin);
+      }
+    }
+    if ((url.pathname === "/api/goodies/products" || url.pathname === "/api/goodies/shops") && request.method === "GET") {
+      try {
+        return await listGoodiesProducts(env, origin);
+      } catch (_) {
+        return json({ error: "Goodies products are temporarily unavailable." }, 503, origin);
+      }
+    }
+    if (url.pathname === "/api/goodies/reviews" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await createGoodiesReview(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not save your product review." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/goodies/messages" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await listGoodiesMessages(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load shop messages." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/goodies/messages" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await sendGoodiesMessage(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not send message." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/login" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await recordPortalLogin(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not record portal login." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/me" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getPortalAccount(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load portal account." }, 500, origin);
       }
     }
     if (url.pathname !== "/api/profile" && url.pathname !== "/api/data") return json({ error: "Not found." }, 404, origin);

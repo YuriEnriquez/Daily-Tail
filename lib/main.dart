@@ -22,11 +22,14 @@ import 'user_profile_api.dart';
 import 'user_data_api.dart';
 import 'local_account_cache.dart';
 import 'reminder_notifications.dart';
+import 'barkify_reminder_edit_page.dart';
 import 'video_controller_factory_stub.dart'
     if (dart.library.html) 'video_controller_factory_web.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ReminderNotifications.instance.onReminderCompleted =
+      appState.handleReminderCompletedFromNotification;
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   if (!kIsWeb) await GoogleSignIn.instance.initialize();
   runApp(const DailyTailApp());
@@ -443,6 +446,33 @@ String barkLabel(BarkKind k) => switch (k) {
   BarkKind.grooming => 'Grooming',
 };
 
+const standardAlarmSounds = <(String, String)>[
+  ('default', 'Default sound'),
+  ('silent', 'Silent'),
+  ('alarm_clock', 'Alarm clock'),
+  ('alarm_clock_ring', 'Alarm clock ring'),
+  ('danger_alarm', 'Danger alarm'),
+  ('loud_alarm', 'Loud alarm'),
+  ('superloud_alarm', 'Super loud alarm'),
+  ('tactical_nuke', 'Tactical alarm'),
+];
+
+const funnyAlarmSounds = <(String, String)>[
+  ('ahhhhhh_', 'Ahhhhhh'),
+  ('bark_fart', 'Bark sound 1'),
+  ('bark_dog', 'Bark sound 2'),
+  ('cat_laugh', 'Cat laugh'),
+  ('faaaa', 'Faaaa'),
+  ('feed_me_baby_bird', 'Feed me, baby bird'),
+  ('feed_me', 'Feed me'),
+  ('meme_alarm', 'Meme alarm'),
+  ('meow', 'Meow'),
+  ('oiia_oiia_cat', 'Oiia cat'),
+  ('spongebob_gross_sound', 'SpongeBob sound'),
+  ('the_purge', 'The Purge'),
+  ('theyre_eating_the_dog', 'They’re eating the dog'),
+];
+
 const barkifyCustomSounds = <(String, String)>[
   ('ahhhhhh_', 'Ahhhhhh'),
   ('alarm_clock', 'Alarm clock'),
@@ -469,11 +499,32 @@ String barkifySoundLabel(String value) {
   if (value == 'default') return 'Default sound';
   if (value == 'silent') return 'Silent';
   if (value.startsWith('custom:')) {
-    for (final sound in barkifyCustomSounds) {
-      if (sound.$1 == value.substring(7)) return sound.$2;
+    final key = value.substring(7);
+    for (final sound in standardAlarmSounds) {
+      if (sound.$1 == key) return sound.$2;
+    }
+    for (final sound in funnyAlarmSounds) {
+      if (sound.$1 == key) return sound.$2;
     }
     return 'Custom alarm sound';
   }
+  for (final s in appState.customUploadedSounds) {
+    if (s['uri'] == value) return s['name'] ?? 'Media sound';
+  }
+  for (final s in appState.customRecordedSounds) {
+    if (s['uri'] == value) return s['name'] ?? 'Recorded sound';
+  }
+  if (value.startsWith('media:')) return value.substring(6);
+  if (value.startsWith('recorded:')) return value.substring(9);
+  if (value.startsWith('file://') || value.startsWith('/')) {
+    final name = value.split('/').last;
+    final parts = name.split('_');
+    if (parts.length > 1 && int.tryParse(parts.first) != null) {
+      return parts.sublist(1).join('_');
+    }
+    return name;
+  }
+  if (value.startsWith('content://')) return 'Device alarm sound';
   return 'Phone ringtone';
 }
 
@@ -572,6 +623,7 @@ class BarkItem {
   String reminderMode;
   String soundName;
   String volumeLevel;
+  bool vibrate;
   String notes;
   DateTime? lastDone;
 
@@ -587,17 +639,39 @@ class BarkItem {
     this.reminderMode = 'alarm',
     this.soundName = 'default',
     this.volumeLevel = 'normal',
+    this.vibrate = true,
     this.notes = '',
     this.lastDone,
   }) : repeatMinutes = repeatMinutes ?? repeatDays * 1440,
        id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 
-  bool get overdue => due.isBefore(DateTime.now());
+  bool get overdue {
+    final now = DateTime.now();
+    if (now.year == due.year &&
+        now.month == due.month &&
+        now.day == due.day &&
+        now.hour == due.hour &&
+        now.minute == due.minute) {
+      return false;
+    }
+    return due.isBefore(now) && now.difference(due).inMinutes >= 1;
+  }
 }
 
-/// "in 2h 10m" / "Overdue by 1d 3h"
+/// "in 2h 10m" / "Overdue by 1d 3h" / "Due now"
 String countdownText(DateTime due) {
-  final diff = due.difference(DateTime.now());
+  final now = DateTime.now();
+  if (now.year == due.year &&
+      now.month == due.month &&
+      now.day == due.day &&
+      now.hour == due.hour &&
+      now.minute == due.minute) {
+    return 'Due now';
+  }
+  final diff = due.difference(now);
+  if (diff.abs().inSeconds < 60) {
+    return 'Due now';
+  }
   final isLate = diff.isNegative;
   final d = diff.abs();
   final String s;
@@ -605,15 +679,26 @@ String countdownText(DateTime due) {
     s = '${d.inDays}d ${d.inHours % 24}h';
   } else if (d.inHours >= 1) {
     s = '${d.inHours}h ${d.inMinutes % 60}m';
+  } else if (d.inMinutes >= 1) {
+    s = '${d.inMinutes}m';
   } else {
-    s = '${math.max(1, d.inMinutes)}m';
+    return isLate ? 'Due now' : 'in <1m';
   }
   return isLate ? 'Overdue by $s' : 'in $s';
 }
 
-/// "6d" / "3h" / "20m" / "Overdue"
+/// "6d" / "3h" / "20m" / "Now" / "Overdue"
 String shortCountdown(DateTime due) {
-  final diff = due.difference(DateTime.now());
+  final now = DateTime.now();
+  if (now.year == due.year &&
+      now.month == due.month &&
+      now.day == due.day &&
+      now.hour == due.hour &&
+      now.minute == due.minute) {
+    return 'Now';
+  }
+  final diff = due.difference(now);
+  if (diff.abs().inSeconds < 60) return 'Now';
   if (diff.isNegative) return 'Overdue';
   if (diff.inDays >= 1) return '${diff.inDays}d';
   if (diff.inHours >= 1) return '${diff.inHours}h';
@@ -760,10 +845,39 @@ class AppState extends ChangeNotifier {
   final List<CalEvent> events = [];
   final List<Post> posts = [];
   final List<BarkItem> barkItems = [];
+  List<Map<String, String>> customUploadedSounds = [];
+  List<Map<String, String>> customRecordedSounds = [];
+
+  void addCustomUploadedSound(String name, String uri) {
+    customUploadedSounds.removeWhere((item) => item['uri'] == uri);
+    customUploadedSounds.insert(0, {'name': name, 'uri': uri});
+    notifyListeners();
+    persistAccountData();
+  }
+
+  void removeCustomUploadedSound(String uri) {
+    customUploadedSounds.removeWhere((item) => item['uri'] == uri);
+    notifyListeners();
+    persistAccountData();
+  }
+
+  void addCustomRecordedSound(String name, String uri) {
+    customRecordedSounds.removeWhere((item) => item['uri'] == uri);
+    customRecordedSounds.insert(0, {'name': name, 'uri': uri});
+    notifyListeners();
+    persistAccountData();
+  }
+
+  void removeCustomRecordedSound(String uri) {
+    customRecordedSounds.removeWhere((item) => item['uri'] == uri);
+    notifyListeners();
+    persistAccountData();
+  }
   bool accountDataLoaded = false;
   bool accountDataSaving = false;
   String? accountDataError;
   Future<void> _saveQueue = Future<void>.value();
+  final Set<String> _queuedReminderCompletions = {};
 
   Future<void> loadAccountData() async {
     final uid = firebaseUid;
@@ -843,6 +957,9 @@ class AppState extends ChangeNotifier {
         ),
       );
     }
+    activeIndex = pets.isEmpty
+        ? 0
+        : activeIndex.clamp(0, pets.length - 1).toInt();
     barkItems
       ..clear()
       ..addAll(
@@ -861,6 +978,7 @@ class AppState extends ChangeNotifier {
                 reminderMode: r['reminderMode'] as String? ?? 'alarm',
                 soundName: r['soundName'] as String? ?? 'default',
                 volumeLevel: r['volumeLevel'] as String? ?? 'normal',
+                vibrate: r['vibrate'] != 0 && r['vibrate'] != false,
                 notes: r['notes'] as String? ?? '',
                 lastDone: r['lastDone'] is String
                     ? DateTime.tryParse(r['lastDone'] as String)
@@ -869,6 +987,34 @@ class AppState extends ChangeNotifier {
             )
             .toList(),
       );
+    // Older versions copied planned Activity events into Barkify and kept a
+    // pet's name as plain text. Remove those obsolete generated reminders and
+    // repair any remaining reminder whose pet was renamed or removed.
+    final removedActivityReminders = barkItems
+        .where((item) =>
+            item.kind == BarkKind.activity &&
+            item.notes.trim() == 'Scheduled in Activity tab')
+        .toList();
+    barkItems.removeWhere((item) => removedActivityReminders.contains(item));
+    var remindersNeedSave = removedActivityReminders.isNotEmpty;
+    if (pets.isNotEmpty) {
+      final currentPetNames = pets.map((pet) => pet.name.trim()).toSet();
+      final fallbackPetName = pets[activeIndex].name;
+      for (final reminder in barkItems) {
+        if (!currentPetNames.contains(reminder.pet.trim())) {
+          reminder.pet = fallbackPetName;
+          remindersNeedSave = true;
+        }
+      }
+    }
+    customUploadedSounds = (data['customUploadedSounds'] as List? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map((e) => e.map((k, v) => MapEntry(k, v.toString())))
+        .toList();
+    customRecordedSounds = (data['customRecordedSounds'] as List? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map((e) => e.map((k, v) => MapEntry(k, v.toString())))
+        .toList();
     events
       ..clear()
       ..addAll(
@@ -903,22 +1049,33 @@ class AppState extends ChangeNotifier {
       defaultAlertSound = prefs['defaultAlertSound'] as String? ?? defaultAlertSound;
     }
     accountDataLoaded = true;
-    activeIndex = pets.isEmpty
-        ? 0
-        : activeIndex.clamp(0, pets.length - 1).toInt();
     notifyListeners();
+    for (final reminder in removedActivityReminders) {
+      await ReminderNotifications.instance.cancel(
+        notificationIdFor(reminder.id),
+      );
+    }
+    if (remindersNeedSave) await persistAccountData();
+    final pending = _queuedReminderCompletions.toList();
+    _queuedReminderCompletions.clear();
+    for (final reminderId in pending) {
+      _completeBarkById(reminderId);
+    }
+    await processPendingAlarmCompletions();
     if (!kIsWeb) {
       try {
         if (await ReminderNotifications.instance.notificationsEnabled()) {
           for (final reminder in barkItems.where((item) => item.alarm)) {
             await ReminderNotifications.instance.schedule(
               id: notificationIdFor(reminder.id),
+              reminderId: reminder.id,
               title: reminder.title,
               pet: reminder.pet,
               due: reminder.due,
               mode: reminder.reminderMode,
               sound: reminder.soundName,
               intensity: reminder.volumeLevel,
+              vibrate: reminder.vibrate,
             );
           }
         }
@@ -976,11 +1133,14 @@ class AppState extends ChangeNotifier {
               'reminderMode': r.reminderMode,
               'soundName': r.soundName,
               'volumeLevel': r.volumeLevel,
+              'vibrate': r.vibrate,
               'notes': r.notes,
               'lastDone': r.lastDone?.toIso8601String(),
             },
           )
           .toList(),
+      'customUploadedSounds': customUploadedSounds,
+      'customRecordedSounds': customRecordedSounds,
       'events': events
           .map(
             (e) => {
@@ -1117,6 +1277,34 @@ class AppState extends ChangeNotifier {
     await persistAccountData();
   }
 
+  Future<void> petNameChanged({
+    required String oldName,
+    required String newName,
+  }) async {
+    final previousName = oldName.trim();
+    final currentName = newName.trim();
+    if (previousName == currentName || previousName.isEmpty) return;
+    final affected = barkItems.where((item) => item.pet == previousName).toList();
+    for (final reminder in affected) {
+      reminder.pet = currentName;
+      if (reminder.alarm) {
+        await ReminderNotifications.instance.schedule(
+          id: notificationIdFor(reminder.id),
+          reminderId: reminder.id,
+          title: reminder.title,
+          pet: reminder.pet,
+          due: reminder.due,
+          mode: reminder.reminderMode,
+          sound: reminder.soundName,
+          intensity: reminder.volumeLevel,
+          vibrate: reminder.vibrate,
+        );
+      }
+    }
+    notifyListeners();
+    await persistAccountData();
+  }
+
   void addPost(Post p) {
     posts.insert(0, p);
     notifyListeners();
@@ -1174,6 +1362,7 @@ class AppState extends ChangeNotifier {
       reminderMode: updated.reminderMode,
       soundName: updated.soundName,
       volumeLevel: updated.volumeLevel,
+      vibrate: updated.vibrate,
       notes: updated.notes,
       lastDone: updated.lastDone,
     );
@@ -1181,12 +1370,14 @@ class AppState extends ChangeNotifier {
     if (updated.alarm) {
       ReminderNotifications.instance.schedule(
         id: notificationIdFor(updated.id),
+        reminderId: updated.id,
         title: updated.title,
         pet: updated.pet,
         due: updated.due,
         mode: updated.reminderMode,
         sound: updated.soundName,
         intensity: updated.volumeLevel,
+        vibrate: updated.vibrate,
       );
     }
     notifyListeners();
@@ -1198,12 +1389,14 @@ class AppState extends ChangeNotifier {
     if (b.alarm) {
       ReminderNotifications.instance.schedule(
         id: notificationIdFor(b.id),
+        reminderId: b.id,
         title: b.title,
         pet: b.pet,
         due: b.due,
         mode: b.reminderMode,
         sound: b.soundName,
         intensity: b.volumeLevel,
+        vibrate: b.vibrate,
       );
     } else {
       ReminderNotifications.instance.cancel(notificationIdFor(b.id));
@@ -1225,16 +1418,39 @@ class AppState extends ChangeNotifier {
       if (b.alarm)
         ReminderNotifications.instance.schedule(
           id: notificationIdFor(b.id),
+          reminderId: b.id,
           title: b.title,
           pet: b.pet,
           due: b.due,
           mode: b.reminderMode,
           sound: b.soundName,
           intensity: b.volumeLevel,
+          vibrate: b.vibrate,
         );
     }
     notifyListeners();
     persistAccountData();
+  }
+
+  void handleReminderCompletedFromNotification(String reminderId) {
+    if (!accountDataLoaded) {
+      _queuedReminderCompletions.add(reminderId);
+      return;
+    }
+    _completeBarkById(reminderId);
+  }
+
+  void _completeBarkById(String reminderId) {
+    final index = barkItems.indexWhere((item) => item.id == reminderId);
+    if (index >= 0) completeBark(barkItems[index]);
+  }
+
+  Future<void> processPendingAlarmCompletions() async {
+    if (!accountDataLoaded) return;
+    final ids = await ReminderNotifications.instance.takePendingAlarmCompletions();
+    for (final reminderId in ids) {
+      _completeBarkById(reminderId);
+    }
   }
 
   /// Events on a given day, including pet birthdays.
@@ -1521,8 +1737,7 @@ const petShopSection = AppSection(
   asset: 'assets/icons/pet_shop.png',
 );
 
-/// Side menu feature order:
-/// Pawsial and Goodies are hidden from navigation per request
+/// Side menu feature order (Pawsial remains hidden from navigation)
 final drawerSections = <AppSection>[
   barkifySection,
   nutritionSection,
@@ -1530,6 +1745,7 @@ final drawerSections = <AppSection>[
   findVetSection,
   trustedVetSection,
   careBookSection,
+  petShopSection,
 ];
 
 /// Cards in the home "Explore" grid matching the order of features at Menu.
@@ -1540,6 +1756,7 @@ const exploreSections = <AppSection>[
   findVetSection,
   trustedVetSection,
   careBookSection,
+  petShopSection,
 ];
 
 const settingsSection = AppSection(
@@ -1792,14 +2009,28 @@ class _SignedInHome extends StatefulWidget {
   State<_SignedInHome> createState() => _SignedInHomeState();
 }
 
-class _SignedInHomeState extends State<_SignedInHome> {
+class _SignedInHomeState extends State<_SignedInHome> with WidgetsBindingObserver {
   bool _loading = true;
   bool _reminderPermissionsRequested = false;
   String? _loadError;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadProfile();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && appState.accountDataLoaded) {
+      appState.processPendingAlarmCompletions();
+    }
   }
 
   Future<void> _loadProfile() async {
@@ -1882,12 +2113,14 @@ class _SignedInHomeState extends State<_SignedInHome> {
     for (final reminder in appState.barkItems.where((item) => item.alarm)) {
       await ReminderNotifications.instance.schedule(
         id: notificationIdFor(reminder.id),
+        reminderId: reminder.id,
         title: reminder.title,
         pet: reminder.pet,
         due: reminder.due,
         mode: reminder.reminderMode,
         sound: reminder.soundName,
         intensity: reminder.volumeLevel,
+        vibrate: reminder.vibrate,
       );
     }
   }
@@ -3147,9 +3380,10 @@ class BarkifyUpcomingWidget extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: appState,
     builder: (context, _) {
+      final now = DateTime.now();
       final items =
           appState.barkItems
-              .where((b) => b.due.isAfter(DateTime.now()))
+              .where((b) => !b.overdue || b.due.isAfter(now))
               .toList()
             ..sort((a, b) => a.due.compareTo(b.due));
       final next = items.isEmpty ? null : items.first;
@@ -5353,6 +5587,7 @@ class _PetProfilePageState extends State<PetProfilePage> {
   Future<void> _edit() async {
     final r = await showPetSheet(context, pet: pet);
     if (r != null && mounted) {
+      final previousName = pet.name;
       pet
         ..name = r.name
         ..type = r.type
@@ -5362,8 +5597,12 @@ class _PetProfilePageState extends State<PetProfilePage> {
         ..photo = r.photo
         ..cover = r.cover
         ..birthday = r.birthday;
+      if (previousName != pet.name) {
+        await appState.petNameChanged(oldName: previousName, newName: pet.name);
+      } else {
+        appState.persistAccountData();
+      }
       appState.changed();
-      appState.persistAccountData();
     }
   }
 
@@ -6356,12 +6595,14 @@ class SettingsPage extends StatelessWidget {
                   )) {
                     await ReminderNotifications.instance.schedule(
                       id: notificationIdFor(reminder.id),
+                      reminderId: reminder.id,
                       title: reminder.title,
                       pet: reminder.pet,
                       due: reminder.due,
                       mode: reminder.reminderMode,
                       sound: reminder.soundName,
                       intensity: reminder.volumeLevel,
+                      vibrate: reminder.vibrate,
                     );
                   }
                   if (context.mounted)
@@ -7225,15 +7466,11 @@ class _BarkifyPageState extends State<BarkifyPage> {
         ? _tabKinds[_tab]!
         : BarkKind.activity;
 
-    final r = await showModalBottomSheet<BarkItem>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).cardColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    final r = await Navigator.push<BarkItem>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BarkifyReminderEditPage(kind: defaultKind),
       ),
-      builder: (_) => _BarkSheet(kind: defaultKind),
     );
     if (r != null && mounted) {
       appState.addBark(r);
@@ -7253,12 +7490,14 @@ class _BarkifyPageState extends State<BarkifyPage> {
           }
           await ReminderNotifications.instance.schedule(
             id: notificationIdFor(r.id),
+            reminderId: r.id,
             title: r.title,
             pet: r.pet,
             due: r.due,
             mode: r.reminderMode,
             sound: r.soundName,
             intensity: r.volumeLevel,
+            vibrate: r.vibrate,
           );
         }
       }
@@ -7266,15 +7505,11 @@ class _BarkifyPageState extends State<BarkifyPage> {
   }
 
   Future<void> _edit(BarkItem item) async {
-    final updated = await showModalBottomSheet<BarkItem>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).cardColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    final updated = await Navigator.push<BarkItem>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BarkifyReminderEditPage(kind: item.kind, existing: item),
       ),
-      builder: (_) => _BarkSheet(kind: item.kind, existing: item),
     );
     if (updated == null || !mounted) return;
     if (updated.alarm && !kIsWeb) {
@@ -7887,603 +8122,8 @@ class _BarkCard extends StatelessWidget {
   }
 }
 
-class _BarkSheet extends StatefulWidget {
-  final BarkKind kind;
-  final BarkItem? existing;
-  const _BarkSheet({required this.kind, this.existing});
-
-  @override
-  State<_BarkSheet> createState() => _BarkSheetState();
-}
-
-class _BarkSheetState extends State<_BarkSheet> {
-  late BarkKind _kind = widget.kind;
-  final _title = TextEditingController();
-  final _notes = TextEditingController();
-  late String _pet = appState.active.name;
-  DateTime _date = DateUtils.dateOnly(DateTime.now());
-  late TimeOfDay _time = _defaultTime(widget.kind);
-  late int _repeat = repeatOptions[widget.kind]!.first.$2;
-  bool _alarm = true;
-  late String _mode = appState.defaultReminderMode;
-  late String _sound = appState.defaultAlertSound;
-  late String _volume = appState.defaultAlertVolume;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    final item = widget.existing;
-    if (item == null) return;
-    _kind = item.kind;
-    _title.text = item.title;
-    _notes.text = item.notes;
-    _pet = item.pet;
-    _date = DateUtils.dateOnly(
-      item.kind == BarkKind.fleaTick
-          ? item.lastDone ??
-                item.due.subtract(Duration(minutes: item.repeatMinutes))
-          : item.due,
-    );
-    _time = TimeOfDay.fromDateTime(item.due);
-    _repeat = item.repeatMinutes;
-    _alarm = item.alarm;
-    _mode = item.reminderMode;
-    _sound = item.soundName;
-    _volume = item.volumeLevel;
-  }
-
-  static TimeOfDay _defaultTime(BarkKind k) => switch (k) {
-    BarkKind.activity => const TimeOfDay(hour: 7, minute: 0),
-    BarkKind.feeding => const TimeOfDay(hour: 7, minute: 30),
-    BarkKind.water => const TimeOfDay(hour: 8, minute: 0),
-    BarkKind.medicine => const TimeOfDay(hour: 8, minute: 0),
-    BarkKind.fleaTick => const TimeOfDay(hour: 9, minute: 0),
-    BarkKind.grooming => const TimeOfDay(hour: 10, minute: 0),
-  };
-
-  List<String> get _ideas => switch (_kind) {
-    BarkKind.activity => const [
-      'Morning walk',
-      'Dog park visit',
-      'Agility session',
-      'Evening jog',
-      'Ball fetch',
-    ],
-    BarkKind.feeding => const [
-      'Morning Kibble',
-      'Evening Dinner',
-      'Wet Food Topper',
-      'Midday Snack',
-      'Special Diet Formula',
-    ],
-    BarkKind.water => const [
-      'Morning Fresh Water Refill',
-      'Afternoon Bowl Check',
-      'Fountain Filter Rinse',
-      'Night Hydration Top-up',
-    ],
-    BarkKind.medicine => const [
-      'Vitamins',
-      'Supplement',
-      'Heartworm prevention',
-      'Ear drops',
-      'Eye drops',
-    ],
-    BarkKind.fleaTick => const [
-      'Spot-on treatment',
-      'Chewable tablet',
-      'Flea collar',
-    ],
-    BarkKind.grooming => const [
-      'Bath',
-      'Haircut',
-      'Nail trim',
-      'Ear cleaning',
-      'Teeth brushing',
-    ],
-  };
-
-  String get _titleLabel => switch (_kind) {
-    BarkKind.activity => 'Activity title',
-    BarkKind.feeding => 'Meal / Feeding title',
-    BarkKind.water => 'Water check title',
-    BarkKind.medicine => 'Medicine name',
-    BarkKind.fleaTick => 'Treatment',
-    BarkKind.grooming => 'Grooming type',
-  };
-
-  void _setKind(BarkKind k) {
-    setState(() {
-      _kind = k;
-      _title.clear();
-      _error = null;
-      _date = DateUtils.dateOnly(DateTime.now());
-      _time = _defaultTime(k);
-      _repeat = repeatOptions[k]!.first.$2;
-    });
-  }
-
-  Future<void> _chooseSound() async {
-    final chosen = await ReminderNotifications.instance.pickRingtone();
-    if (chosen != null && mounted) setState(() => _sound = chosen);
-  }
-
-  @override
-  void dispose() {
-    _title.dispose();
-    _notes.dispose();
-    super.dispose();
-  }
-
-  Future<void> _pickDate() async {
-    final now = DateTime.now();
-    final isFlea = _kind == BarkKind.fleaTick;
-    final d = await showDatePicker(
-      context: context,
-      initialDate: _date,
-      firstDate: isFlea
-          ? now.subtract(const Duration(days: 365))
-          : DateUtils.dateOnly(now),
-      lastDate: isFlea ? now : now.add(const Duration(days: 730)),
-      helpText: isFlea ? 'Last treated' : 'Date',
-    );
-    if (d != null && mounted) setState(() => _date = d);
-  }
-
-  Future<void> _pickTime() async {
-    final t = await showTimePicker(context: context, initialTime: _time);
-    if (t != null && mounted) setState(() => _time = t);
-  }
-
-  void _save() {
-    final title = _title.text.trim();
-    if (title.isEmpty) {
-      setState(() => _error = 'Please fill this in');
-      return;
-    }
-    final isFlea = _kind == BarkKind.fleaTick;
-    // flea & tick: you enter the last treatment, the next one is worked out
-    DateTime due = isFlea
-        ? DateTime(
-            _date.year,
-            _date.month,
-            _date.day,
-            9,
-            0,
-          ).add(Duration(minutes: _repeat))
-        : DateTime(
-            _date.year,
-            _date.month,
-            _date.day,
-            _time.hour,
-            _time.minute,
-          );
-    if (!isFlea && due.isBefore(DateTime.now())) {
-      if (_repeat <= 0) {
-        showToast(context, 'Choose a future time for a one-time reminder.');
-        return;
-      }
-      while (due.isBefore(DateTime.now())) {
-        due = due.add(Duration(minutes: _repeat));
-      }
-    }
-    Navigator.pop(
-      context,
-      BarkItem(
-        id: widget.existing?.id,
-        kind: _kind,
-        title: title,
-        pet: _pet,
-        due: due,
-        repeatDays: _repeat ~/ 1440,
-        repeatMinutes: _repeat,
-        alarm: _alarm,
-        reminderMode: _mode,
-        soundName: _sound,
-        volumeLevel: _volume,
-        notes: _notes.text.trim(),
-        lastDone: isFlea ? _date : null,
-      ),
-    );
-  }
-
-  InputDecoration _field(String label, {String? error}) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return InputDecoration(
-      labelText: label,
-      errorText: error,
-      filled: true,
-      fillColor: isDark
-          ? const Color(0xFF242E3B)
-          : AppColors.sand.withAlpha(140),
-      labelStyle: TextStyle(
-        color: isDark ? const Color(0xFF94A3B8) : AppColors.muted,
-      ),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(
-          color: isDark ? const Color(0xFF334152) : Colors.transparent,
-        ),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(
-          color: isDark ? const Color(0xFF334152) : Colors.transparent,
-        ),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(
-          color: isDark ? AppColors.blue : AppColors.ink,
-          width: 1.5,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isFlea = _kind == BarkKind.fleaTick;
-    final surface = isDark ? const Color(0xFF202936) : Colors.white;
-    final subtle = isDark ? const Color(0xFF293444) : const Color(0xFFF5F7FA);
-    final foreground = isDark ? Colors.white : AppColors.ink;
-    final caption = isDark ? const Color(0xFFADB8C6) : AppColors.muted;
-
-    Widget sectionLabel(String title, {String? trailing}) => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        children: [
-          Text(
-            title,
-            style: TextStyle(fontWeight: FontWeight.w700, color: foreground),
-          ),
-          const Spacer(),
-          if (trailing != null)
-            Text(trailing, style: TextStyle(color: caption, fontSize: 12)),
-        ],
-      ),
-    );
-
-    Widget optionChip(
-      String label,
-      bool selected,
-      VoidCallback onTap,
-    ) => ChoiceChip(
-      label: Text(label),
-      selected: selected,
-      onSelected: (_) => onTap(),
-      labelStyle: TextStyle(
-        color: selected ? foreground : caption,
-        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-      ),
-      selectedColor: isDark
-          ? AppColors.blue.withAlpha(75)
-          : const Color(0xFFDCEFF5),
-      backgroundColor: subtle,
-      side: BorderSide(color: selected ? AppColors.blue : Colors.transparent),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-    );
-
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: caption.withAlpha(90),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.existing == null
-                          ? 'New reminder'
-                          : 'Edit reminder',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: foreground,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              sectionLabel('Reminder type'),
-              DropdownButtonFormField<BarkKind>(
-                initialValue: _kind,
-                dropdownColor: surface,
-                decoration: _field('Type'),
-                items: [
-                  for (final kind in BarkKind.values)
-                    DropdownMenuItem(value: kind, child: Text(barkLabel(kind))),
-                ],
-                onChanged: (value) {
-                  if (value != null) _setKind(value);
-                },
-              ),
-              const SizedBox(height: 14),
-              sectionLabel('For which pet?'),
-              DropdownButtonFormField<String>(
-                initialValue: appState.pets.any((pet) => pet.name == _pet)
-                    ? _pet
-                    : appState.active.name,
-                dropdownColor: surface,
-                decoration: _field('Pet'),
-                items: [
-                  for (final pet in appState.pets)
-                    DropdownMenuItem(value: pet.name, child: Text(pet.name)),
-                ],
-                onChanged: (value) {
-                  if (value != null) setState(() => _pet = value);
-                },
-              ),
-              const SizedBox(height: 14),
-              if (!isFlea) ...[
-                InkWell(
-                  onTap: _pickTime,
-                  borderRadius: BorderRadius.circular(22),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                    decoration: BoxDecoration(
-                      color: subtle,
-                      borderRadius: BorderRadius.circular(22),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          'RINGS AT',
-                          style: TextStyle(
-                            fontSize: 11,
-                            letterSpacing: 1.2,
-                            fontWeight: FontWeight.w700,
-                            color: caption,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _time.format(context),
-                          style: TextStyle(
-                            fontSize: 42,
-                            height: 1.15,
-                            fontWeight: FontWeight.w600,
-                            color: foreground,
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: _pickDate,
-                          icon: const Icon(
-                            Icons.calendar_today_rounded,
-                            size: 15,
-                          ),
-                          label: Text(fmtDate(_date)),
-                          style: TextButton.styleFrom(
-                            foregroundColor: caption,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ] else ...[
-                InkWell(
-                  onTap: _pickDate,
-                  borderRadius: BorderRadius.circular(16),
-                  child: InputDecorator(
-                    decoration: _field('Last treated'),
-                    child: Text(
-                      fmtDate(_date),
-                      style: TextStyle(
-                        color: foreground,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              if (_ideas.isNotEmpty) ...[
-                sectionLabel('Quick suggestions'),
-                SizedBox(
-                  height: 42,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _ideas.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) => optionChip(
-                      _ideas[index],
-                      _title.text == _ideas[index],
-                      () => setState(() {
-                        _title.text = _ideas[index];
-                        _error = null;
-                      }),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              TextField(
-                controller: _title,
-                textCapitalization: TextCapitalization.sentences,
-                style: TextStyle(color: foreground),
-                decoration: _field(_titleLabel, error: _error),
-                onChanged: (_) => setState(() => _error = null),
-              ),
-              const SizedBox(height: 16),
-              sectionLabel(isFlea ? 'Next treatment' : 'Repeat'),
-              Wrap(
-                spacing: 6,
-                runSpacing: 2,
-                children: [
-                  for (final option in repeatOptions[_kind]!)
-                    optionChip(
-                      option.$1,
-                      _repeat == option.$2,
-                      () => setState(() => _repeat = option.$2),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              SwitchListTile.adaptive(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 2),
-                title: Text(
-                  'Reminder alert',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: foreground,
-                  ),
-                ),
-                subtitle: Text(
-                  'Get notified when it’s time',
-                  style: TextStyle(color: caption, fontSize: 12),
-                ),
-                value: _alarm,
-                onChanged: (value) => setState(() => _alarm = value),
-              ),
-              if (_alarm) ...[
-                const SizedBox(height: 6),
-                sectionLabel('Alert style'),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(
-                      value: 'alarm',
-                      label: Text('Alarm'),
-                      icon: Icon(Icons.alarm_rounded),
-                    ),
-                    ButtonSegment(
-                      value: 'notification',
-                      label: Text('Notification'),
-                      icon: Icon(Icons.notifications_none_rounded),
-                    ),
-                  ],
-                  selected: {_mode},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (values) =>
-                      setState(() => _mode = values.first),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  decoration: BoxDecoration(
-                    color: subtle,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.music_note_rounded),
-                        title: const Text('Sound'),
-                        subtitle: Text(barkifySoundLabel(_sound), style: TextStyle(color: caption)),
-                        trailing:
-                            !kIsWeb &&
-                                defaultTargetPlatform == TargetPlatform.android
-                            ? TextButton(
-                                onPressed: _chooseSound,
-                                child: const Text('Choose'),
-                              )
-                            : null,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _sound,
-                          dropdownColor: surface,
-                          decoration: _field('Choose an alarm sound'),
-                          items: [
-                            const DropdownMenuItem(value: 'default', child: Text('Default sound')),
-                            const DropdownMenuItem(value: 'silent', child: Text('Silent')),
-                            if (_sound != 'default' &&
-                                _sound != 'silent' &&
-                                !barkifyCustomSounds.any((sound) => _sound == 'custom:${sound.$1}'))
-                              DropdownMenuItem(value: _sound, child: const Text('Phone ringtone')),
-                            for (final sound in barkifyCustomSounds)
-                              DropdownMenuItem(
-                                value: 'custom:${sound.$1}',
-                                child: Text(sound.$2),
-                              ),
-                          ],
-                          onChanged: (value) => setState(() => _sound = value ?? 'default'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _volume,
-                  dropdownColor: surface,
-                  decoration: _field('Sound level'),
-                  items: const [
-                    DropdownMenuItem(value: 'quiet', child: Text('Quiet')),
-                    DropdownMenuItem(value: 'normal', child: Text('Normal')),
-                    DropdownMenuItem(value: 'loud', child: Text('Loud')),
-                  ],
-                  onChanged: (value) =>
-                      setState(() => _volume = value ?? 'normal'),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    'Your phone’s volume and Do Not Disturb settings also affect the sound.',
-                    style: TextStyle(fontSize: 11, color: caption),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              TextField(
-                controller: _notes,
-                maxLines: 2,
-                textCapitalization: TextCapitalization.sentences,
-                style: TextStyle(color: foreground),
-                decoration: _field('Notes (optional)'),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _save,
-                      child: const Text('Save reminder'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
+/// Legacy bottom sheet retained as redirect to [BarkifyReminderEditPage]
+typedef _BarkSheet = BarkifyReminderEditPage;
 
 /// ---------------------------------------------------------------
 /// Your profile (opened from the menu) + sign in / sign out

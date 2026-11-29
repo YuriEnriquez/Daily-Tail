@@ -119,5 +119,30 @@ class NearbyPlacesApi {
         .toList();
   }
 
+  Future<List<CachedNearbyPlace>> loadCustomActivityPlaces({
+    required double latitude,
+    required double longitude,
+  }) async {
+    final uri = Uri.parse(
+      '${_nearbyApiBaseUrl.replaceFirst(RegExp(r'/$'), '')}/api/activity-places',
+    ).replace(queryParameters: {
+      'lat': latitude.toString(),
+      'lon': longitude.toString(),
+      'radius': '15000',
+    });
+    final response = await _client.get(uri).timeout(const Duration(seconds: 8));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('Custom activity places are unavailable.');
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map<String, dynamic> || decoded['places'] is! List) {
+      throw const FormatException('Invalid custom activity places response.');
+    }
+    return (decoded['places'] as List)
+        .whereType<Map<String, dynamic>>()
+        .map(CachedNearbyPlace.fromJson)
+        .toList();
+  }
+
   void close() => _client.close();
 }

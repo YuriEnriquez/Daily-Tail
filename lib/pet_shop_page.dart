@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'goodies_api.dart';
 import 'main.dart';
 import 'philippine_localities.dart';
 
@@ -30,8 +31,18 @@ class DeliveryAddress {
     this.label = 'Home',
   });
 
-  String get fullAddress =>
-      '$streetAddress, $city';
+  bool get isEmpty =>
+      recipientName.trim().isEmpty ||
+      phoneNumber.trim().isEmpty ||
+      streetAddress.trim().isEmpty ||
+      city.trim().isEmpty;
+
+  String get fullAddress {
+    final parts = [streetAddress.trim(), city.trim()]
+        .where((p) => p.isNotEmpty)
+        .toList();
+    return parts.join(', ');
+  }
 
   DeliveryAddress copyWith({
     String? recipientName,
@@ -56,18 +67,18 @@ class DeliveryAddress {
 
 // Global active delivery destination across Pet Shop, Cart, and Checkout
 final DeliveryAddress activeDeliveryAddress = DeliveryAddress(
-  recipientName: 'Yuri Enriquez',
-  phoneNumber: '0997 760 1917',
-  streetAddress: 'Toclong II-B',
-  city: 'Imus City, Cavite',
-  postalCode: '1108',
-  deliveryNotes: 'Just Doorbell. Thank you',
+  recipientName: '',
+  phoneNumber: '',
+  streetAddress: '',
+  city: '',
+  postalCode: '',
+  deliveryNotes: '',
   label: 'Address',
 );
 
-final List<DeliveryAddress> savedDeliveryAddresses = [activeDeliveryAddress.copyWith()];
-int defaultDeliveryAddressIndex = 0;
-int selectedDeliveryAddressIndex = 0;
+final List<DeliveryAddress> savedDeliveryAddresses = [];
+int defaultDeliveryAddressIndex = -1;
+int selectedDeliveryAddressIndex = -1;
 
 class _PhilippinePhoneFormatter extends TextInputFormatter {
   @override
@@ -118,10 +129,79 @@ class ProductReview {
 }
 
 /// ===============================================================
+/// SHOP MODEL
+/// ===============================================================
+class _GoodiesShop {
+  final String id;
+  final String name;
+  final String location;
+  final String description;
+  final bool isOfficial;
+  final String badge;
+  final int productCount;
+
+  const _GoodiesShop({
+    required this.id,
+    required this.name,
+    required this.location,
+    this.description = '',
+    this.isOfficial = true,
+    this.badge = '',
+    this.productCount = 0,
+  });
+
+  factory _GoodiesShop.fromJson(Map<String, dynamic> json) {
+    return _GoodiesShop(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? 'Goodies Shop',
+      location: json['location'] as String? ?? 'Metro Manila, PH',
+      description: json['description'] as String? ?? '',
+      isOfficial: json['isOfficial'] == true || json['isOfficial'] == 1,
+      badge: json['badge'] as String? ?? '',
+      productCount: (json['productCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+const List<_GoodiesShop> _defaultGoodiesShops = [
+  _GoodiesShop(
+    id: 'orijen-official-ph',
+    name: 'ORIJEN Official Philippines',
+    location: 'Taguig City, Metro Manila',
+    description: 'Authorized ORIJEN & biologically appropriate pet nutrition store.',
+    badge: 'OFFICIAL STORE',
+  ),
+  _GoodiesShop(
+    id: 'daily-tail-haven',
+    name: 'Daily Tail Pet Haven',
+    location: 'Metro Manila, PH',
+    description: 'Official Daily Tail curated nutrition, wellness, and care essentials.',
+    badge: 'DAILY TAIL',
+  ),
+  _GoodiesShop(
+    id: 'pet-warehouse-ph',
+    name: 'Pet Warehouse PH',
+    location: 'Makati City, Metro Manila',
+    description: 'Trusted pet specialty store for food, toys, crates, and slow feeders.',
+    badge: 'PARTNER SHOP',
+  ),
+  _GoodiesShop(
+    id: 'pet-friendlys-ph',
+    name: "Pet Friendly's PH",
+    location: 'Quezon City, Metro Manila',
+    description: 'Specialty pet nutrition and natural freerun formulas.',
+    badge: 'PARTNER SHOP',
+  ),
+];
+
+List<_GoodiesShop> _goodiesShops = List.from(_defaultGoodiesShops);
+
+/// ===============================================================
 /// SHOP PRODUCT MODEL
 /// ===============================================================
 class _ShopProduct {
   final String id;
+  final String shopId;
   final String name;
   final String category;
   final String description;
@@ -131,21 +211,16 @@ class _ShopProduct {
   final String productUrl;
   final double price;
   final double originalPrice;
-  final double rating;
-  final int reviewCount;
-  final int soldCount;
   final bool inStock;
   final String? badge;
   final List<ProductReview> reviews;
   final String sellerName;
-  final double sellerRating;
-  final String sellerResponseRate;
   final String sellerLocation;
-  final String sellerFollowers;
   final bool isOfficialSeller;
 
   const _ShopProduct({
     required this.id,
+    this.shopId = 'daily-tail-haven',
     required this.name,
     required this.category,
     required this.description,
@@ -155,19 +230,62 @@ class _ShopProduct {
     required this.productUrl,
     required this.price,
     required this.originalPrice,
-    required this.rating,
-    required this.reviewCount,
-    this.soldCount = 250,
     this.inStock = true,
     this.badge,
     this.reviews = const [],
     this.sellerName = 'Daily Tail Pet Haven',
-    this.sellerRating = 4.9,
-    this.sellerResponseRate = 'Within minutes (99%)',
     this.sellerLocation = 'Metro Manila, PH',
-    this.sellerFollowers = '12.8k',
     this.isOfficialSeller = true,
   });
+
+  factory _ShopProduct.fromJson(Map<String, dynamic> json) {
+    final rawReviews = json['reviews'] as List? ?? const [];
+    final parsedReviews = rawReviews
+        .whereType<Map<String, dynamic>>()
+        .map(
+          (r) => ProductReview(
+            id: r['id'] as String? ?? '',
+            reviewerName: r['reviewerName'] as String? ?? 'Pet Parent',
+            petInfo: r['petInfo'] as String? ?? '',
+            rating: (r['rating'] as num?)?.toDouble() ?? 5.0,
+            date: _formatReviewDate(r['date'] as String?),
+            comment: r['comment'] as String? ?? '',
+            verifiedPurchase: true,
+            tags: (r['tags'] as List? ?? const [])
+                .map((t) => t.toString())
+                .toList(),
+          ),
+        )
+        .toList();
+
+    return _ShopProduct(
+      id: json['id'] as String? ?? '',
+      shopId: json['shopId'] as String? ?? 'daily-tail-haven',
+      name: json['name'] as String? ?? '',
+      category: json['category'] as String? ?? 'Dog Food',
+      description: json['description'] as String? ?? '',
+      details: json['details'] as String? ?? '',
+      packageSize: json['packageSize'] as String? ?? '',
+      imageAsset: json['imageAsset'] as String? ?? '',
+      productUrl: json['productUrl'] as String? ?? '',
+      price: (json['price'] as num?)?.toDouble() ?? 0,
+      originalPrice: (json['originalPrice'] as num?)?.toDouble() ?? 0,
+      inStock: json['inStock'] == true || json['inStock'] == 1,
+      badge: json['badge'] as String?,
+      reviews: parsedReviews,
+      sellerName: json['sellerName'] as String? ?? 'Daily Tail Pet Haven',
+      sellerLocation: json['sellerLocation'] as String? ?? 'Metro Manila, PH',
+      isOfficialSeller:
+          json['isOfficialSeller'] == true || json['isOfficialSeller'] == 1,
+    );
+  }
+}
+
+String _formatReviewDate(String? raw) {
+  if (raw == null || raw.isEmpty) return 'Recently';
+  final dt = DateTime.tryParse(raw);
+  if (dt == null) return raw;
+  return '${dt.month}/${dt.day}/${dt.year}';
 }
 
 String _shopPrice(num value) =>
@@ -181,26 +299,11 @@ double _shopProductRating(_ShopProduct product) {
 }
 
 List<ProductReview> _displayReviews(_ShopProduct product) {
-  final reviews = List<ProductReview>.from(product.reviews);
-  final target = product.reviewCount > 0 ? 3 : reviews.length;
-  while (reviews.length < target) {
-    final index = reviews.length + 1;
-    reviews.add(ProductReview(
-      id: '${product.id}_community_$index',
-      reviewerName: 'Verified Pet Parent $index',
-      petInfo: 'Pet parent',
-      rating: product.rating,
-      date: 'Recently',
-      comment: 'A helpful review from a pet parent in the Goodies community.',
-      helpfulCount: index * 2,
-      tags: const ['Verified Buyer'],
-    ));
-  }
-  return reviews;
+  return List<ProductReview>.from(product.reviews);
 }
 
 /// ===============================================================
-/// CURATED PRODUCT CATALOG WITH REVIEWS
+/// CURATED PRODUCT CATALOG (FALLBACK WHEN OFFLINE; PRIMARY SOURCE IS D1)
 /// ===============================================================
 final List<_ShopProduct> _defaultShopProducts = [
   _ShopProduct(
@@ -209,58 +312,17 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Dog Food',
     description: 'High-protein dry dog food · 22.5 lb bag',
     details:
-    'A weight-management dry food featuring a WholePrey-style recipe. Includes prebiotics, probiotics and fiber for digestive health, plus omega-3 and omega-6 fatty acids for skin and coat support. Biologically appropriate for adult dogs.',
+        'A weight-management dry food featuring a WholePrey-style recipe. Includes prebiotics, probiotics and fiber for digestive health, plus omega-3 and omega-6 fatty acids for skin and coat support. Biologically appropriate for adult dogs.',
     packageSize: '22.5 lb bag',
     imageAsset: 'assets/images/pet_shop/orijen.png',
     productUrl:
-    'https://www.chewy.com/orijen-amazing-grains-fit-trim-adult/dp/1106942',
+        'https://www.chewy.com/orijen-amazing-grains-fit-trim-adult/dp/1106942',
     price: 5999.00,
     originalPrice: 6599.00,
-    rating: 4.8,
-    reviewCount: 191,
-    soldCount: 840,
     badge: 'TOP SELLER',
     sellerName: 'ORIJEN Official Philippines',
-    sellerRating: 4.9,
-    sellerResponseRate: '99% (Within 5 mins)',
     sellerLocation: 'Taguig City, Metro Manila',
-    sellerFollowers: '18.4k',
     isOfficialSeller: true,
-    reviews: [
-      ProductReview(
-        id: 'r1_1',
-        reviewerName: 'Sarah M.',
-        petInfo: 'Mom of Max 🐕 (Golden Retriever, 3yo)',
-        rating: 5.0,
-        date: '3 days ago',
-        comment:
-        'My golden retriever had a sensitive stomach with typical kibble. Since switching to ORIJEN, his digestion is 100% better and his coat shines like silk! Highly recommend.',
-        helpfulCount: 28,
-        tags: ['Sensitive Stomach', 'Shiny Coat', 'High Protein'],
-      ),
-      ProductReview(
-        id: 'r1_2',
-        reviewerName: 'Carlos T.',
-        petInfo: 'Fur-dad to Bella 🐾 (Labrador, 4yo)',
-        rating: 5.0,
-        date: '1 week ago',
-        comment:
-        'Premium ingredients make all the difference. Real meat is definitely the first ingredient. Fast delivery and securely sealed bag.',
-        helpfulCount: 14,
-        tags: ['Fast Shipping', 'Authentic Product'],
-      ),
-      ProductReview(
-        id: 'r1_3',
-        reviewerName: 'Aimee K.',
-        petInfo: 'Cooper (Beagle, 2yo)',
-        rating: 4.0,
-        date: '2 weeks ago',
-        comment:
-        'Great quality dog food. It is a bit on the pricier side, but the health benefits and energy my beagle has make it completely worth it.',
-        helpfulCount: 9,
-        tags: ['High Energy', 'Picky Eater Approved'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p2',
@@ -268,41 +330,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Dog Food',
     description: 'Chicken dry puppy food · 14 lb bag',
     details:
-    'Complete nutrition for athletic, highly active puppies up to 15 months. The formula provides 28% minimum protein, 18% minimum fat, DHA for brain development, plus glucosamine and chondroitin for healthy joint development.',
+        'Complete nutrition for athletic, highly active puppies up to 15 months. The formula provides 28% minimum protein, 18% minimum fat, DHA for brain development, plus glucosamine and chondroitin for healthy joint development.',
     packageSize: '14 lb bag',
     imageAsset: 'assets/images/pet_shop/eukanuba.png',
     productUrl:
-    'https://www.chewy.com/eukanuba-premium-performance-puppy/dp/5207470',
+        'https://www.chewy.com/eukanuba-premium-performance-puppy/dp/5207470',
     price: 2899.00,
     originalPrice: 3200.00,
-    rating: 4.9,
-    reviewCount: 87,
-    soldCount: 412,
     badge: 'VET CHOICE',
-    reviews: [
-      ProductReview(
-        id: 'r2_1',
-        reviewerName: 'Bea R.',
-        petInfo: 'Toby 🐕 (German Shepherd pup, 6mo)',
-        rating: 5.0,
-        date: '4 days ago',
-        comment:
-        'Our vet recommended Eukanuba Puppy Pro. Toby has grown so muscular and his bone structure is great. He never leaves a single kibble in his bowl!',
-        helpfulCount: 19,
-        tags: ['Vet Recommended', 'Great Growth'],
-      ),
-      ProductReview(
-        id: 'r2_2',
-        reviewerName: 'Mark D.',
-        petInfo: 'Rocky (Rottweiler pup, 7mo)',
-        rating: 5.0,
-        date: '2 weeks ago',
-        comment:
-        'Optimal kibble size for active puppies. Very fresh upon arrival, packed with bubble wrap.',
-        helpfulCount: 8,
-        tags: ['Active Puppy', 'Well Packed'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p3',
@@ -310,41 +345,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Dog Food',
     description: 'Adult dry dog food · 40 lb bag',
     details:
-    'Complete and balanced adult dog kibble made with 36 vitamins, minerals and amino acids. Enriched with protein for lean muscle, prebiotic fiber for digestion, and omega-6 and zinc for healthy skin and radiant coat.',
+        'Complete and balanced adult dog kibble made with 36 vitamins, minerals and amino acids. Enriched with protein for lean muscle, prebiotic fiber for digestion, and omega-6 and zinc for healthy skin and radiant coat.',
     packageSize: '40 lb bag',
     imageAsset: 'assets/images/pet_shop/pedigree.png',
     productUrl:
-    'https://www.chewy.com/pedigree-complete-nutrition-grilled/dp/3969182',
+        'https://www.chewy.com/pedigree-complete-nutrition-grilled/dp/3969182',
     price: 1499.00,
     originalPrice: 1750.00,
-    rating: 4.6,
-    reviewCount: 1125,
-    soldCount: 3200,
     badge: 'BEST VALUE',
-    reviews: [
-      ProductReview(
-        id: 'r3_1',
-        reviewerName: 'Jenny L.',
-        petInfo: 'Coco & Oreo (Aspin rescues, 3yo)',
-        rating: 5.0,
-        date: '5 days ago',
-        comment:
-        'Best value for money. 40 lbs lasts a good month for our two dogs. They love the grilled steak scent and chew it happily!',
-        helpfulCount: 33,
-        tags: ['Affordable', 'Bulk Buy', 'Tasty'],
-      ),
-      ProductReview(
-        id: 'r3_2',
-        reviewerName: 'Rodel P.',
-        petInfo: 'Bruno 🐶 (Mixed breed, 4yo)',
-        rating: 4.0,
-        date: '3 weeks ago',
-        comment:
-        'Delivered in good condition directly to our gate. Great everyday kibble.',
-        helpfulCount: 11,
-        tags: ['Fast Courier', 'Everyday Food'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p4',
@@ -352,41 +360,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Cat Food',
     description: 'Chicken dry cat food · 16 lb bag',
     details:
-    'Real farm-raised chicken is the #1 ingredient. Formulated to support digestive health with prebiotics and beet pulp, vital organs, strong immune system, and a silky coat with omega-6 fatty acids.',
+        'Real farm-raised chicken is the #1 ingredient. Formulated to support digestive health with prebiotics and beet pulp, vital organs, strong immune system, and a silky coat with omega-6 fatty acids.',
     packageSize: '16 lb bag',
     imageAsset: 'assets/images/pet_shop/iams_chicken.png',
     productUrl:
-    'https://www.chewy.com/iams-proactive-health-healthy-adult/dp/121251',
+        'https://www.chewy.com/iams-proactive-health-healthy-adult/dp/121251',
     price: 1899.00,
     originalPrice: 2199.00,
-    rating: 4.8,
-    reviewCount: 694,
-    soldCount: 1530,
     badge: 'POPULAR',
-    reviews: [
-      ProductReview(
-        id: 'r4_1',
-        reviewerName: 'Chloe W.',
-        petInfo: 'Mochi 🐱 (Persian Cat, 2yo)',
-        rating: 5.0,
-        date: '2 days ago',
-        comment:
-        'Mochi used to be a very fussy eater. With IAMS Chicken, she runs the moment she hears the bag open! Her fur is softer and shedding is way down.',
-        helpfulCount: 22,
-        tags: ['Picky Cat Approved', 'Less Shedding'],
-      ),
-      ProductReview(
-        id: 'r4_2',
-        reviewerName: 'Danica S.',
-        petInfo: 'Simba (British Shorthair, 1yo)',
-        rating: 5.0,
-        date: '1 week ago',
-        comment:
-        'Great crunchy texture that helps with dental plaque. Litterbox odor is noticeably less pungent too.',
-        helpfulCount: 15,
-        tags: ['Healthy Digestion', 'Odor Control'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p5',
@@ -394,30 +375,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Cat Food',
     description: 'Chicken & turkey dry cat food · 22 lb bag',
     details:
-    'Indoor adult cat kibble formulated to support healthy weight and eliminate hairballs naturally. Chicken is the first ingredient; includes L-carnitine to burn fat and a proprietary fiber blend.',
+        'Indoor adult cat kibble formulated to support healthy weight and eliminate hairballs naturally. Chicken is the first ingredient; includes L-carnitine to burn fat and a proprietary fiber blend.',
     packageSize: '22 lb bag',
     imageAsset: 'assets/images/pet_shop/iams_turkey.png',
     productUrl:
-    'https://www.chewy.com/iams-proactive-health-indoor-weight/dp/121284',
+        'https://www.chewy.com/iams-proactive-health-indoor-weight/dp/121284',
     price: 2229.00,
     originalPrice: 2550.00,
-    rating: 4.7,
-    reviewCount: 1152,
-    soldCount: 2100,
     badge: 'HAIRBALL CARE',
-    reviews: [
-      ProductReview(
-        id: 'r5_1',
-        reviewerName: 'Katrina V.',
-        petInfo: 'Luna & Kiki 🐈 (Indoor Cats, 3yo)',
-        rating: 5.0,
-        date: '6 days ago',
-        comment:
-        'We had hairball vomits almost every week with our long-haired cats. Since switching to this formula, not a single hairball incident in over a month! Pure bliss.',
-        helpfulCount: 42,
-        tags: ['Hairball Relief', 'Weight Control'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p6',
@@ -425,30 +390,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Cat Food',
     description: 'Roasted venison & smoked salmon grain-free dry food',
     details:
-    'A grain-free, all-life-stages cat recipe featuring 42% protein from roasted venison and ocean salmon. Packed with taurine, antioxidants from real berries, and proprietary probiotics.',
+        'A grain-free, all-life-stages cat recipe featuring 42% protein from roasted venison and ocean salmon. Packed with taurine, antioxidants from real berries, and proprietary probiotics.',
     packageSize: '2 kg bag',
     imageAsset: 'assets/images/pet_shop/taste_of_the_wild.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/cat/taste-of-the-wild-feline-rocky-mountain-with-roasted-venison-smoked-salmon-grain-free-cat-dry-food.html',
+        'https://www.petwarehouse.ph/cat/taste-of-the-wild-feline-rocky-mountain-with-roasted-venison-smoked-salmon-grain-free-cat-dry-food.html',
     price: 950.00,
     originalPrice: 1100.00,
-    rating: 4.9,
-    reviewCount: 142,
-    soldCount: 680,
     badge: 'GRAIN FREE',
-    reviews: [
-      ProductReview(
-        id: 'r6_1',
-        reviewerName: 'Rafael G.',
-        petInfo: 'Nori 🐾 (Siamese, 3yo)',
-        rating: 5.0,
-        date: '1 week ago',
-        comment:
-        'Roasted venison + salmon is top tier. Our cat literally purrs while eating this. Love the grain-free ingredients list!',
-        helpfulCount: 17,
-        tags: ['Grain Free', 'High Protein'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p7',
@@ -456,30 +405,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Cat Food',
     description: 'Adult cat dry food with chicken & enzymes',
     details:
-    'Complete adult cat food formulated for urinary tract care and hairball control. Features omega-3 and omega-6 fatty acids, taurine, prebiotics, and added enzymes with zero pork and zero lard.',
+        'Complete adult cat food formulated for urinary tract care and hairball control. Features omega-3 and omega-6 fatty acids, taurine, prebiotics, and added enzymes with zero pork and zero lard.',
     packageSize: '1.2 kg bag',
     imageAsset: 'assets/images/pet_shop/kit_cat.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/cat/kit-cat-chicken-cuisine-5kg-cat-dry-food.html',
+        'https://www.petwarehouse.ph/cat/kit-cat-chicken-cuisine-5kg-cat-dry-food.html',
     price: 1965.00,
     originalPrice: 2200.00,
-    rating: 4.8,
-    reviewCount: 96,
-    soldCount: 390,
     badge: 'URINARY CARE',
-    reviews: [
-      ProductReview(
-        id: 'r7_1',
-        reviewerName: 'Gia N.',
-        petInfo: 'Mallow (Scottish Fold, 2yo)',
-        rating: 5.0,
-        date: '5 days ago',
-        comment:
-        'Great urinary tract support. My cat loves the crunch and stays well-hydrated. Perfect packaging size.',
-        helpfulCount: 12,
-        tags: ['Urinary Health', 'No Pork/Lard'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p8',
@@ -487,41 +420,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Care',
     description: 'Anti-parasitic shampoo for dogs & cats · 250ml',
     details:
-    'Specially formulated medicated shampoo to combat external parasites like ticks and fleas while soothing irritated skin. Long-lasting fresh fragrance that leaves coats soft, clean and deodorized.',
+        'Specially formulated medicated shampoo to combat external parasites like ticks and fleas while soothing irritated skin. Long-lasting fresh fragrance that leaves coats soft, clean and deodorized.',
     packageSize: '250 ml bottle',
     imageAsset: 'assets/images/pet_shop/doggo_anti_parasitic_pet_shampoo.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/dog/doggo-anti-parasitic-pet-shampoo.html',
+        'https://www.petwarehouse.ph/dog/doggo-anti-parasitic-pet-shampoo.html',
     price: 179.00,
     originalPrice: 220.00,
-    rating: 4.9,
-    reviewCount: 350,
-    soldCount: 2450,
     badge: 'HOT DEAL',
-    reviews: [
-      ProductReview(
-        id: 'r8_1',
-        reviewerName: 'Kristine B.',
-        petInfo: 'Choco 🐶 (Shih Tzu, 2yo)',
-        rating: 5.0,
-        date: '2 days ago',
-        comment:
-        'Smells amazing! Not harsh at all on sensitive skin, and all flea itching stopped after 2 baths. Total lifesaver.',
-        helpfulCount: 31,
-        tags: ['Flea Relief', 'Gentle Formula', 'Fresh Scent'],
-      ),
-      ProductReview(
-        id: 'r8_2',
-        reviewerName: 'Paolo M.',
-        petInfo: 'Buster (Corgi, 3yo)',
-        rating: 5.0,
-        date: '1 week ago',
-        comment:
-        'Very generous lather with just a small amount. Coat turned out super fluffy and fragrant.',
-        helpfulCount: 16,
-        tags: ['Easy Lather', 'Affordable'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p9',
@@ -529,31 +435,15 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Small Pet Food',
     description: 'Complete dry food for junior rabbits · 300g',
     details:
-    'Super-premium complete food for young rabbits aged 4 to 20 weeks. Made with alfalfa, dandelion, mountain herbs and linseed, featuring 16% protein and 3% fat to support digestion, teeth abrasion and immune vitality.',
+        'Super-premium complete food for young rabbits aged 4 to 20 weeks. Made with alfalfa, dandelion, mountain herbs and linseed, featuring 16% protein and 3% fat to support digestion, teeth abrasion and immune vitality.',
     packageSize: '300 g pack',
     imageAsset:
-    'assets/images/pet_shop/brit_animals_complete_rabbit_junior_food.jpg',
+        'assets/images/pet_shop/brit_animals_complete_rabbit_junior_food.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/small-pet/brit-animals-complete-rabbit-junior-food.html',
+        'https://www.petwarehouse.ph/small-pet/brit-animals-complete-rabbit-junior-food.html',
     price: 195.00,
     originalPrice: 230.00,
-    rating: 4.8,
-    reviewCount: 64,
-    soldCount: 310,
     badge: 'JUNIOR CARE',
-    reviews: [
-      ProductReview(
-        id: 'r9_1',
-        reviewerName: 'Hannah S.',
-        petInfo: 'Fluffy 🐰 (Holland Lop, 3mo)',
-        rating: 5.0,
-        date: '4 days ago',
-        comment:
-        'Aroma smells very fresh like real meadow herbs! Fluffy munches this happily every morning and his droppings are firm and healthy.',
-        helpfulCount: 13,
-        tags: ['Fresh Herbs', 'Rabbit Digestion'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p10',
@@ -561,30 +451,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Bird Food',
     description: 'Fortified seed and grain mix for birds · 400g',
     details:
-    'An all-natural 400g seed and grain blend fortified with essential avian vitamins and minerals. Perfect for lovebirds, cockatiels, parakeets, conures, and parrots.',
+        'An all-natural 400g seed and grain blend fortified with essential avian vitamins and minerals. Perfect for lovebirds, cockatiels, parakeets, conures, and parrots.',
     packageSize: '400 g bag',
     imageAsset: 'assets/images/pet_shop/mixed_harvest.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/small-pet/nutrilogic-mixed-harvest-400g-bird-food.html',
+        'https://www.petwarehouse.ph/small-pet/nutrilogic-mixed-harvest-400g-bird-food.html',
     price: 120.00,
     originalPrice: 150.00,
-    rating: 4.7,
-    reviewCount: 48,
-    soldCount: 520,
     badge: 'HEALTHY MIX',
-    reviews: [
-      ProductReview(
-        id: 'r10_1',
-        reviewerName: 'Eric V.',
-        petInfo: 'Kiwi & Sunny 🦜 (Lovebirds)',
-        rating: 5.0,
-        date: '1 week ago',
-        comment:
-        'Clean grain mix without dusty residue. Our lovebirds love picking their favorite sunflower and millet seeds.',
-        helpfulCount: 9,
-        tags: ['Clean Seeds', 'Happy Birds'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p11',
@@ -592,30 +466,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Toys',
     description: 'Durable plush squeaker toy for dogs',
     details:
-    'Soft yet reinforced plush monkey toy designed for interactive playtime, fetching, and cuddles. Features a hidden squeaker to stimulate canine curiosity.',
+        'Soft yet reinforced plush monkey toy designed for interactive playtime, fetching, and cuddles. Features a hidden squeaker to stimulate canine curiosity.',
     packageSize: 'One plush toy',
     imageAsset: 'assets/images/pet_shop/spike.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/dog/spike-plush-monkey-dog-toy.html',
+        'https://www.petwarehouse.ph/dog/spike-plush-monkey-dog-toy.html',
     price: 295.00,
     originalPrice: 350.00,
-    rating: 4.8,
-    reviewCount: 112,
-    soldCount: 890,
     badge: 'PLAYTIME',
-    reviews: [
-      ProductReview(
-        id: 'r11_1',
-        reviewerName: 'Diana C.',
-        petInfo: 'Buster 🐕 (French Bulldog, 2yo)',
-        rating: 5.0,
-        date: '3 days ago',
-        comment:
-        'Buster carries this monkey toy with him to bed every single night! Stitches are holding up great even with vigorous tugging.',
-        helpfulCount: 20,
-        tags: ['Durable Stitching', 'Cute Squeaker'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p12',
@@ -623,31 +481,15 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Home',
     description: 'Foldable steel cage for dogs and cats · Size 3',
     details:
-    'Durable coated wire crate with collapsible fold-flat mechanism. Includes removable leak-proof base tray, secure double latches, and carrying handle for vet trips or home resting.',
+        'Durable coated wire crate with collapsible fold-flat mechanism. Includes removable leak-proof base tray, secure double latches, and carrying handle for vet trips or home resting.',
     packageSize: 'Size 3 (Medium)',
     imageAsset: 'assets/images/pet_shop/purple_pet_crate.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/dog/pet-crates-purple-foldable-cage.html',
+        'https://www.petwarehouse.ph/dog/pet-crates-purple-foldable-cage.html',
     price: 1450.00,
     originalPrice: 1750.00,
-    rating: 4.9,
-    reviewCount: 78,
-    soldCount: 340,
     inStock: false,
     badge: 'TRAVEL READY',
-    reviews: [
-      ProductReview(
-        id: 'r12_1',
-        reviewerName: 'Marvin T.',
-        petInfo: 'Luna (Beagle, 1yo)',
-        rating: 5.0,
-        date: '1 week ago',
-        comment:
-        'Folds flat in 15 seconds! Super easy to fit into the car trunk for weekend road trips. The purple finish looks modern and cute.',
-        helpfulCount: 15,
-        tags: ['Fold Flat', 'Sturdy Steel'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p13',
@@ -655,30 +497,14 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Feeding',
     description: 'Food-grade silicone slow feeder insert for bowls',
     details:
-    'A food-grade silicone insert that transforms regular bowls into foraging slow feeders. Helps prevent bloat, vomiting, and obesity. Dishwasher-safe with suction cups on bottom.',
+        'A food-grade silicone insert that transforms regular bowls into foraging slow feeders. Helps prevent bloat, vomiting, and obesity. Dishwasher-safe with suction cups on bottom.',
     packageSize: 'Large size',
     imageAsset: 'assets/images/pet_shop/slow_feeder.jpg',
     productUrl:
-    'https://www.petwarehouse.ph/dog/zee-grass-slow-feeder-dog-bowl-insert.html',
+        'https://www.petwarehouse.ph/dog/zee-grass-slow-feeder-dog-bowl-insert.html',
     price: 295.00,
     originalPrice: 380.00,
-    rating: 4.9,
-    reviewCount: 165,
-    soldCount: 970,
     badge: 'BLOAT PREVENT',
-    reviews: [
-      ProductReview(
-        id: 'r13_1',
-        reviewerName: 'Patricia K.',
-        petInfo: 'Milo 🐾 (Golden pup, 8mo)',
-        rating: 5.0,
-        date: '2 days ago',
-        comment:
-        'Milo used to inhale his dinner in 30 seconds and throw up. Now it takes him 6 minutes and he loves foraging! Absolute game changer for his health.',
-        helpfulCount: 38,
-        tags: ['Prevents Bloat', 'Strong Suction'],
-      ),
-    ],
   ),
   _ShopProduct(
     id: 'p14',
@@ -686,16 +512,13 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Dog Food',
     description: 'High-protein, grain-free dry food for dogs · 11.4kg',
     details:
-    'Biologically appropriate food for dogs of all breeds and life stages. The recipe is rich in poultry, fish and eggs, with fresh or raw meat ingredients and a limited carbohydrate content. The Pet Friendly\'s listing describes 38% protein and 19% carbohydrates. The listed price depends on the selected size; the 11.4kg price was not shown in the available listing, so check the store for current pricing.',
+        'Biologically appropriate food for dogs of all breeds and life stages. The recipe is rich in poultry, fish and eggs, with fresh or raw meat ingredients and a limited carbohydrate content. The Pet Friendly\'s listing describes 38% protein and 19% carbohydrates. The listed price depends on the selected size; the 11.4kg price was not shown in the available listing, so check the store for current pricing.',
     packageSize: '11.4 kg bag',
     imageAsset:
-    'assets/images/pet_shop/Orijen_Dog_DryFood_Original.webp',
+        'assets/images/pet_shop/Orijen_Dog_DryFood_Original.webp',
     productUrl: 'https://petfriendlys.ph/products/orijen-original-dog-11-4kg',
     price: 0,
     originalPrice: 0,
-    rating: 0,
-    reviewCount: 0,
-    soldCount: 0,
     inStock: false,
     badge: 'SOLD OUT',
   ),
@@ -705,16 +528,13 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Dog Food',
     description: 'Freerun chicken dog food · 340g',
     details:
-    'Charm Freerun Chicken K9 dog food in a 340g pack. The Pet Friendly\'s listing shows ₱389.00. Product reviews were not listed on the source page.',
+        'Charm Freerun Chicken K9 dog food in a 340g pack. The Pet Friendly\'s listing shows ₱389.00. Product reviews were not listed on the source page.',
     packageSize: '340 g pack',
     imageAsset: 'assets/images/pet_shop/charm_chicken.webp',
     productUrl:
-    'https://petfriendlys.ph/products/charm-freerun-chicken-k9-340g',
+        'https://petfriendlys.ph/products/charm-freerun-chicken-k9-340g',
     price: 389.00,
     originalPrice: 389.00,
-    rating: 0,
-    reviewCount: 0,
-    soldCount: 0,
     inStock: true,
     badge: 'FREERUN CHICKEN',
   ),
@@ -724,21 +544,18 @@ final List<_ShopProduct> _defaultShopProducts = [
     category: 'Dog Food',
     description: 'Milk replacer for puppies from birth to 6 weeks',
     details:
-    'Complete, highly digestible milk replacer for newborn puppies up to 6 weeks old. Enriched with probiotics to support digestion and intended to support early growth, immunity, bones and teeth. The source also notes it can supplement growing puppies, pregnant or lactating dogs, and dogs recovering from illness. The listing shows ₱890.00 and currently marks the product sold out.',
+        'Complete, highly digestible milk replacer for newborn puppies up to 6 weeks old. Enriched with probiotics to support digestion and intended to support early growth, immunity, bones and teeth. The source also notes it can supplement growing puppies, pregnant or lactating dogs, and dogs recovering from illness. The listing shows ₱890.00 and currently marks the product sold out.',
     packageSize: 'Puppy milk replacer',
     imageAsset: 'assets/images/pet_shop/brit_care_puppy_milk.webp',
     productUrl: 'https://petfriendlys.ph/products/brit-care-puppy-milk',
     price: 890.00,
     originalPrice: 890.00,
-    rating: 0,
-    reviewCount: 0,
-    soldCount: 0,
     inStock: false,
     badge: 'SOLD OUT',
   ),
 ];
 
-// Active products list that can be updated with new reviews dynamically
+// Active products list populated from D1 database (falls back to _defaultShopProducts offline)
 List<_ShopProduct> _shopProducts = List.from(_defaultShopProducts);
 
 /// ===============================================================
@@ -1463,15 +1280,48 @@ class PetShopPage extends StatefulWidget {
 class _PetShopPageState extends State<PetShopPage> {
   String _category = 'All';
   String _query = '';
-  String _sortBy = 'Popular';
+  String _sortBy = 'Featured';
+  bool _loadingProducts = false;
+  final _goodiesApi = GoodiesApi();
   final _searchController = TextEditingController();
   final Map<_ShopProduct, int> _cart = {};
 
   int get _count => _cart.values.fold(0, (a, b) => a + b);
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadProductsFromDb());
+  }
+
+  Future<void> _loadProductsFromDb() async {
+    if (_loadingProducts) return;
+    setState(() => _loadingProducts = true);
+    try {
+      final catalog = await _goodiesApi.loadCatalog();
+      if (mounted) {
+        final loadedProducts = catalog.products.map(_ShopProduct.fromJson).toList();
+        final loadedShops = catalog.shops.map(_GoodiesShop.fromJson).toList();
+        setState(() {
+          if (loadedProducts.isNotEmpty) {
+            _shopProducts = loadedProducts;
+          }
+          if (loadedShops.isNotEmpty) {
+            _goodiesShops = loadedShops;
+          }
+        });
+      }
+    } catch (_) {
+      // Fall back smoothly to local catalog when offline or route unavailable.
+    } finally {
+      if (mounted) setState(() => _loadingProducts = false);
+    }
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
+    _goodiesApi.close();
     super.dispose();
   }
 
@@ -1504,11 +1354,12 @@ class _PetShopPageState extends State<PetShopPage> {
         list.sort((a, b) => b.price.compareTo(a.price));
         break;
       case 'Highest Rating':
-        list.sort((a, b) => b.rating.compareTo(a.rating));
+        list.sort(
+          (a, b) => _shopProductRating(b).compareTo(_shopProductRating(a)),
+        );
         break;
-      case 'Popular':
+      case 'Featured':
       default:
-        list.sort((a, b) => b.soldCount.compareTo(a.soldCount));
         break;
     }
     return list;
@@ -1575,7 +1426,7 @@ class _PetShopPageState extends State<PetShopPage> {
                   tooltip: 'Sort Products',
                   onSelected: (val) => setState(() => _sortBy = val),
                   itemBuilder: (context) => [
-                    'Popular',
+                    'Featured',
                     'Highest Rating',
                     'Price: Low to High',
                     'Price: High to Low'
@@ -1624,9 +1475,13 @@ class _PetShopPageState extends State<PetShopPage> {
 
           // Search and delivery remain fixed; the shop content below scrolls.
           Expanded(
-            child: ListView(
-              padding: EdgeInsets.zero,
-              children: [
+            child: RefreshIndicator(
+              onRefresh: _loadProductsFromDb,
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  if (_loadingProducts)
+                    const LinearProgressIndicator(minHeight: 2),
                 // TIKTOK SHOP BIG HERO BANNER
                 _TikTokShopHeroBanner(
                   onCategorySelected: (cat) => setState(() => _category = cat),
@@ -1634,6 +1489,120 @@ class _PetShopPageState extends State<PetShopPage> {
 
                 // GOODIES QUICK ACTIONS UNDER BANNER (Orders, Coupons, Messages, Payments, Address, Start Selling)
                 _buildGoodiesQuickActions(context),
+
+                // SHOPS FROM DATABASE
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                  child: Row(
+                    children: [
+                      const Text(
+                        'Official Shops',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${_goodiesShops.length} stores',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  height: 82,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                    itemCount: _goodiesShops.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 10),
+                    itemBuilder: (context, i) {
+                      final shop = _goodiesShops[i];
+                      final count = _shopProducts
+                          .where((p) => p.shopId == shop.id || p.sellerName == shop.name)
+                          .length;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => _GoodiesShopPage(
+                                shop: shop,
+                                allProducts: _shopProducts,
+                                onAddProduct: (p) {
+                                  setState(() => _cart[p] = (_cart[p] ?? 0) + 1);
+                                },
+                              ),
+                            ),
+                          );
+                        },
+                        child: Container(
+                          width: 215,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: AppColors.line),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 40,
+                                decoration: const BoxDecoration(
+                                  color: AppColors.blueSoft,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.storefront_rounded,
+                                  color: AppColors.ink,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      shop.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.ink,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '$count ${count == 1 ? 'product' : 'products'} · ${shop.location}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        color: AppColors.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
 
                 // Categories horizontal list
                 SizedBox(
@@ -1825,38 +1794,42 @@ class _PetShopPageState extends State<PetShopPage> {
                               ),
                               const SizedBox(height: 4),
 
-                              // Rating & Sold count
-                              Row(
-                                children: [
-                                  const Icon(Icons.star_rounded,
-                                      size: 14, color: Color(0xFFFFA41C)),
-                                  const SizedBox(width: 2),
-                                  Text(
-                                    _shopProductRating(product).toStringAsFixed(1),
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
+                              // Package size & real rating (only when real reviews exist)
+                              if (_displayReviews(product).isNotEmpty)
+                                Row(
+                                  children: [
+                                    const Icon(Icons.star_rounded,
+                                        size: 14, color: Color(0xFFFFA41C)),
+                                    const SizedBox(width: 2),
+                                    Text(
+                                      _shopProductRating(product)
+                                          .toStringAsFixed(1),
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '(${_displayReviews(product).length})',
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      color: AppColors.muted,
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '(${_displayReviews(product).length})',
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        color: AppColors.muted,
+                                      ),
                                     ),
+                                  ],
+                                )
+                              else
+                                Text(
+                                  product.packageSize,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.muted,
+                                    fontWeight: FontWeight.w600,
                                   ),
-                                  const Spacer(),
-                                  Text(
-                                    '${product.soldCount}+ sold',
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      color: AppColors.muted,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                                ),
                                 const SizedBox(height: 8),
 
                                 // Price
@@ -1889,6 +1862,7 @@ class _PetShopPageState extends State<PetShopPage> {
                   },
                 ),
               ],
+            ),
             ),
           ),
         ],
@@ -2073,32 +2047,60 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: () {
+                    onPressed: () async {
                       final comment = commentController.text.trim();
                       if (comment.isEmpty) {
                         showToast(context, 'Please enter your review text');
                         return;
                       }
+                      final reviewer = nameController.text.trim().isEmpty
+                          ? 'Pet Parent'
+                          : nameController.text.trim();
+                      final petInfo = petInfoController.text.trim().isEmpty
+                          ? 'Pet Parent'
+                          : petInfoController.text.trim();
+                      String reviewId =
+                          'r_user_${DateTime.now().millisecondsSinceEpoch}';
+                      String reviewDate = 'Just now';
+                      bool savedToDb = false;
+                      try {
+                        final saved = await GoodiesApi().submitReview(
+                          productId: widget.product.id,
+                          reviewerName: reviewer,
+                          petInfo: petInfo,
+                          rating: selectedRating,
+                          comment: comment,
+                          tags: const ['Pet Approved'],
+                        );
+                        reviewId = saved['id'] as String? ?? reviewId;
+                        reviewDate =
+                            _formatReviewDate(saved['date'] as String?);
+                        savedToDb = true;
+                      } catch (_) {
+                        // Still allow local session feedback if offline or not signed in.
+                      }
                       final newReview = ProductReview(
-                        id: 'r_user_${DateTime.now().millisecondsSinceEpoch}',
-                        reviewerName: nameController.text.trim().isEmpty
-                            ? 'Verified Pet Parent'
-                            : nameController.text.trim(),
-                        petInfo: petInfoController.text.trim().isEmpty
-                            ? 'Pet Parent'
-                            : petInfoController.text.trim(),
+                        id: reviewId,
+                        reviewerName: reviewer,
+                        petInfo: petInfo,
                         rating: selectedRating,
-                        date: 'Just now',
+                        date: reviewDate,
                         comment: comment,
-                        verifiedPurchase: true,
-                        tags: ['Verified Buyer', 'Pet Approved'],
+                        verifiedPurchase: savedToDb,
+                        tags: const ['Pet Approved'],
                       );
+                      if (!mounted) return;
                       setState(() {
                         _reviews.insert(0, newReview);
                       });
                       widget.onReviewAdded?.call();
-                      Navigator.pop(ctx);
-                      showToast(context, 'Thank you! Your review has been posted. ⭐');
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      showToast(
+                        context,
+                        savedToDb
+                            ? 'Thank you! Your review has been saved.'
+                            : 'Review added locally (sign in to save to database).',
+                      );
                     },
                     icon: const Icon(Icons.send_rounded),
                     label: const Text('Post Review',
@@ -2120,11 +2122,24 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
     );
   }
 
-  void _openSellerChat() {
-    _openSellerChatPage(
+  void _openShopChat() {
+    final shop = _goodiesShops.firstWhere(
+      (s) => s.id == widget.product.shopId || s.name == widget.product.sellerName,
+      orElse: () => _GoodiesShop(
+        id: widget.product.shopId,
+        name: widget.product.sellerName,
+        location: widget.product.sellerLocation,
+        isOfficial: widget.product.isOfficialSeller,
+      ),
+    );
+    Navigator.push(
       context,
-      sellerName: widget.product.sellerName,
-      product: widget.product,
+      MaterialPageRoute<void>(
+        builder: (_) => _GoodiesShopChatPage(
+          shop: shop,
+          initialProduct: widget.product,
+        ),
+      ),
     );
   }
 
@@ -2302,25 +2317,31 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
 
           const SizedBox(height: 8),
 
-          // Rating summary line
-          Row(
-            children: [
-              const Icon(Icons.star_rounded,
-                  color: Color(0xFFFFA41C), size: 22),
-              const SizedBox(width: 4),
-              Text(
-                averageRating.toStringAsFixed(1),
-                style:
-                const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '· $ratingCount customer ratings · ${_reviews.length} written reviews',
-                style:
-                const TextStyle(color: AppColors.muted, fontSize: 12.5),
-              ),
-            ],
-          ),
+          // Rating summary line (only real ratings)
+          if (_reviews.isNotEmpty)
+            Row(
+              children: [
+                const Icon(Icons.star_rounded,
+                    color: Color(0xFFFFA41C), size: 22),
+                const SizedBox(width: 4),
+                Text(
+                  averageRating.toStringAsFixed(1),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w900, fontSize: 15),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '· $ratingCount customer ${ratingCount == 1 ? 'rating' : 'ratings'}',
+                  style: const TextStyle(
+                      color: AppColors.muted, fontSize: 12.5),
+                ),
+              ],
+            )
+          else
+            const Text(
+              'No customer ratings yet',
+              style: TextStyle(color: AppColors.muted, fontSize: 12.5),
+            ),
 
           const SizedBox(height: 18),
           const Divider(color: AppColors.line),
@@ -2346,7 +2367,30 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
           _buildSellerInformationSection(
             context,
             widget.product,
-            onChatPressed: _openSellerChat,
+            onMessageSellerPressed: _openShopChat,
+            onViewStorePressed: () {
+              final shop = _goodiesShops.firstWhere(
+                (s) =>
+                    s.id == widget.product.shopId ||
+                    s.name == widget.product.sellerName,
+                orElse: () => _GoodiesShop(
+                  id: widget.product.shopId,
+                  name: widget.product.sellerName,
+                  location: widget.product.sellerLocation,
+                  isOfficial: widget.product.isOfficialSeller,
+                ),
+              );
+              Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => _GoodiesShopPage(
+                    shop: shop,
+                    allProducts: widget.products,
+                    onAddProduct: widget.onAddProduct,
+                  ),
+                ),
+              );
+            },
           ),
 
           const SizedBox(height: 20),
@@ -2365,7 +2409,7 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
                     Text('Customer Reviews',
                         style: TextStyle(
                             fontSize: 18, fontWeight: FontWeight.w900)),
-                    Text('Verified feedback from caring pet parents',
+                    Text('Reviews submitted by Daily Tail pet parents',
                         style: TextStyle(fontSize: 12, color: AppColors.muted)),
                   ],
                 ),
@@ -2387,99 +2431,126 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
           ),
           const SizedBox(height: 14),
 
-          // Rating score box
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.sandSoft,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: Row(
-              children: [
-                Column(
-                  children: [
-                    Text(
-                      averageRating.toStringAsFixed(1),
-                      style: const TextStyle(
-                          fontSize: 34,
-                          fontWeight: FontWeight.w900,
-                          height: 1),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: List.generate(
-                        5,
-                        (index) => Icon(
-                          index < averageRating.round()
-                              ? Icons.star_rounded
-                              : Icons.star_border_rounded,
-                          size: 16,
-                          color: const Color(0xFFFFA41C),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '$ratingCount ratings',
-                      style: const TextStyle(
-                          fontSize: 11, color: AppColors.muted),
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 20),
-                Expanded(
-                  child: Column(
-                    children: [
-                      _buildRatingBar('5 ★', ratingShare(5)),
-                      _buildRatingBar('4 ★', ratingShare(4)),
-                      _buildRatingBar('3 ★', ratingShare(3)),
-                      _buildRatingBar('2 ★', ratingShare(2)),
-                      _buildRatingBar('1 ★', ratingShare(1)),
-                    ],
+          if (_reviews.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: AppColors.sandSoft,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: const Column(
+                children: [
+                  Icon(Icons.rate_review_outlined,
+                      size: 32, color: AppColors.muted),
+                  SizedBox(height: 8),
+                  Text(
+                    'No reviews yet',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
                   ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 14),
-
-          // Review Filter Chips
-          Row(
-            children: ['All', '5 Stars', '4 Stars'].map((f) {
-              final isSel = _reviewFilter == f;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(f),
-                  selected: isSel,
-                  selectedColor: AppColors.blue,
-                  onSelected: (_) => setState(() => _reviewFilter = f),
-                  labelStyle: TextStyle(
-                    fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
-                    fontSize: 12,
+                  SizedBox(height: 4),
+                  Text(
+                    'Tap "Write Review" to share real feedback from your pet.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: AppColors.muted),
                   ),
-                ),
-              );
-            }).toList(),
-          ),
-
-          const SizedBox(height: 10),
-
-          // Review List
-          if (filteredReviews.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 20),
-              child: Center(
-                child: Text(
-                  'No reviews matching "$_reviewFilter"',
-                  style: const TextStyle(color: AppColors.muted),
-                ),
+                ],
               ),
             )
-          else
-            ...filteredReviews.map((review) {
+          else ...[
+            // Rating score box (real ratings only)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.sandSoft,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: Row(
+                children: [
+                  Column(
+                    children: [
+                      Text(
+                        averageRating.toStringAsFixed(1),
+                        style: const TextStyle(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w900,
+                            height: 1),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: List.generate(
+                          5,
+                          (index) => Icon(
+                            index < averageRating.round()
+                                ? Icons.star_rounded
+                                : Icons.star_border_rounded,
+                            size: 16,
+                            color: const Color(0xFFFFA41C),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '$ratingCount ${ratingCount == 1 ? 'rating' : 'ratings'}',
+                        style: const TextStyle(
+                            fontSize: 11, color: AppColors.muted),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        _buildRatingBar('5 ★', ratingShare(5)),
+                        _buildRatingBar('4 ★', ratingShare(4)),
+                        _buildRatingBar('3 ★', ratingShare(3)),
+                        _buildRatingBar('2 ★', ratingShare(2)),
+                        _buildRatingBar('1 ★', ratingShare(1)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 14),
+
+            // Review Filter Chips
+            Row(
+              children: ['All', '5 Stars', '4 Stars'].map((f) {
+                final isSel = _reviewFilter == f;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(f),
+                    selected: isSel,
+                    selectedColor: AppColors.blue,
+                    onSelected: (_) => setState(() => _reviewFilter = f),
+                    labelStyle: TextStyle(
+                      fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+
+            const SizedBox(height: 10),
+
+            // Review List
+            if (filteredReviews.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Center(
+                  child: Text(
+                    'No reviews matching "$_reviewFilter"',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                ),
+              )
+            else
+              ...filteredReviews.map((review) {
               return Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(14),
@@ -2654,6 +2725,7 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
                 ),
               );
             }),
+          ],
 
           const SizedBox(height: 20),
           const Divider(color: AppColors.line),
@@ -2758,10 +2830,9 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
                 width: 52,
                 height: 52,
                 child: IconButton(
-                  onPressed: _openSellerChat,
-                  tooltip: 'Message seller',
-                  padding: const EdgeInsets.all(12),
-                  icon: Image.asset('assets/icons/chat.png'),
+                  onPressed: _openShopChat,
+                  tooltip: 'Message shop',
+                  icon: const Icon(Icons.chat_bubble_outline_rounded),
                   style: IconButton.styleFrom(
                     foregroundColor: AppColors.ink,
                     side: const BorderSide(color: AppColors.line),
@@ -2981,12 +3052,16 @@ class _PetShopCartPageState extends State<_PetShopCartPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Delivering to: ${activeDeliveryAddress.recipientName}',
+                          activeDeliveryAddress.isEmpty
+                              ? 'Add delivery address'
+                              : 'Delivering to: ${activeDeliveryAddress.recipientName}',
                           style: const TextStyle(
                               fontWeight: FontWeight.w800, fontSize: 13),
                         ),
                         Text(
-                          activeDeliveryAddress.fullAddress,
+                          activeDeliveryAddress.isEmpty
+                              ? 'Tap to set your delivery destination'
+                              : activeDeliveryAddress.fullAddress,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -3332,6 +3407,10 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
   }
 
   void _confirmAndPlaceOrder() {
+    if (activeDeliveryAddress.isEmpty) {
+      showToast(context, 'Please add a delivery address first.');
+      return;
+    }
     final orderId = 'DT-${math.Random().nextInt(89999) + 10000}';
     final seller = widget.products.isNotEmpty
         ? widget.products.keys.first.sellerName
@@ -3368,41 +3447,6 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
       ],
     );
     globalGoodiesOrders.insert(0, newOrder);
-
-    // Update or create chat thread with order update
-    try {
-      final thread =
-          globalGoodiesChatThreads.firstWhere((t) => t.sellerName == seller);
-      thread.messages.add(
-        GoodiesChatMessage(
-          sender: 'seller',
-          text:
-              'Hi ${activeDeliveryAddress.recipientName}! Thank you for Order #$orderId ($seller). We have received your order and are packing it with care! 🐾',
-          timestamp: DateTime.now(),
-        ),
-      );
-      thread.unreadCount += 1;
-      thread.lastTimestamp = DateTime.now();
-    } catch (_) {
-      globalGoodiesChatThreads.insert(
-        0,
-        GoodiesChatThread(
-          id: 'thread_${DateTime.now().millisecondsSinceEpoch}',
-          sellerName: seller,
-          relatedOrderId: '#$orderId',
-          unreadCount: 1,
-          lastTimestamp: DateTime.now(),
-          messages: [
-            GoodiesChatMessage(
-              sender: 'seller',
-              text:
-                  'Hi ${activeDeliveryAddress.recipientName}! Thank you for Order #$orderId ($seller). We have received your order and are packing it with care! 🐾',
-              timestamp: DateTime.now(),
-            ),
-          ],
-        ),
-      );
-    }
 
     showDialog<void>(
       context: context,
@@ -3613,45 +3657,52 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Text(
-                      activeDeliveryAddress.recipientName,
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w900),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: AppColors.sandSoft,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        activeDeliveryAddress.label.toUpperCase(),
+                if (activeDeliveryAddress.isEmpty)
+                  const Text(
+                    'No delivery address set yet. Tap Edit to add your delivery details.',
+                    style: TextStyle(fontSize: 13, color: AppColors.muted),
+                  )
+                else ...[
+                  Row(
+                    children: [
+                      Text(
+                        activeDeliveryAddress.recipientName,
                         style: const TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.ink),
+                            fontSize: 14, fontWeight: FontWeight.w900),
                       ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      activeDeliveryAddress.phoneNumber,
-                      style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.muted),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  activeDeliveryAddress.fullAddress,
-                  style: const TextStyle(
-                      fontSize: 13, color: AppColors.ink, height: 1.3),
-                ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.sandSoft,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          activeDeliveryAddress.label.toUpperCase(),
+                          style: const TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.ink),
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        activeDeliveryAddress.phoneNumber,
+                        style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.muted),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    activeDeliveryAddress.fullAddress,
+                    style: const TextStyle(
+                        fontSize: 13, color: AppColors.ink, height: 1.3),
+                  ),
+                ],
                 if (activeDeliveryAddress.deliveryNotes.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Row(
