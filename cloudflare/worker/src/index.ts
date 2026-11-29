@@ -681,6 +681,1136 @@ async function getPortalAccount(
   }, 200, origin);
 }
 
+async function getAdminOverview(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const account = await env.DB.prepare(
+    `SELECT role FROM portal_accounts WHERE firebase_uid = ?`,
+  ).bind(claims.sub!).first<{ role: string }>();
+
+  if (!account || account.role !== "admin") {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+  const [
+    usersTotalRow,
+    usersMauRow,
+    shopsResult,
+    productsResult,
+    reviewsResult,
+    portalStatsRow,
+    recentLoginsResult,
+    orderSummaryRow,
+    pendingAppsRow,
+  ] = await Promise.all([
+    env.DB.prepare(`SELECT COUNT(*) AS count FROM user_profiles`).first<{ count: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM user_profiles WHERE updated_at >= ?`,
+    ).bind(thirtyDaysAgo).first<{ count: number }>(),
+    env.DB.prepare(
+      `SELECT shop_id, name, location, is_official, badge FROM goodies_shops ORDER BY sort_order ASC, name ASC`,
+    ).all<{ shop_id: string; name: string; location: string; is_official: number; badge: string }>(),
+    env.DB.prepare(
+      `SELECT product_id, shop_id, category, price, in_stock FROM goodies_products`,
+    ).all<{ product_id: string; shop_id: string; category: string; price: number; in_stock: number }>(),
+    env.DB.prepare(
+      `SELECT product_id, rating FROM goodies_product_reviews`,
+    ).all<{ product_id: string; rating: number }>(),
+    env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN role = 'seller' THEN 1 ELSE 0 END) AS seller_accounts,
+         SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS admin_accounts,
+         SUM(CASE WHEN role = 'seller' AND status = 'pending' THEN 1 ELSE 0 END) AS pending_sellers
+       FROM portal_accounts`,
+    ).first<{ seller_accounts: number | null; admin_accounts: number | null; pending_sellers: number | null }>(),
+    env.DB.prepare(
+      `SELECT log_id, email, role, portal, logged_in_at
+       FROM portal_login_logs
+       ORDER BY logged_in_at DESC
+       LIMIT 8`,
+    ).all<{ log_id: string; email: string; role: string; portal: string; logged_in_at: string }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS total_sales FROM goodies_orders`,
+    ).first<{ order_count: number; total_sales: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM seller_applications WHERE status = 'pending'`,
+    ).first<{ count: number }>(),
+  ]);
+
+  const reviewsByProduct = new Map<string, { count: number; sum: number }>();
+  for (const r of reviewsResult.results) {
+    const cur = reviewsByProduct.get(r.product_id) ?? { count: 0, sum: 0 };
+    cur.count += 1;
+    cur.sum += r.rating;
+    reviewsByProduct.set(r.product_id, cur);
+  }
+
+  const categoryMap = new Map<string, number>();
+  for (const p of productsResult.results) {
+    categoryMap.set(p.category, (categoryMap.get(p.category) ?? 0) + 1);
+  }
+
+  const shops = shopsResult.results.map((shop) => {
+    const shopProducts = productsResult.results.filter((p) => p.shop_id === shop.shop_id);
+    const inStockCount = shopProducts.filter((p) => p.in_stock === 1).length;
+    let reviewCount = 0;
+    let ratingSum = 0;
+    for (const p of shopProducts) {
+      const rev = reviewsByProduct.get(p.product_id);
+      if (rev) {
+        reviewCount += rev.count;
+        ratingSum += rev.sum;
+      }
+    }
+    return {
+      id: shop.shop_id,
+      name: shop.name,
+      location: shop.location,
+      badge: shop.badge,
+      isOfficial: shop.is_official === 1,
+      productCount: shopProducts.length,
+      inStockCount,
+      reviewCount,
+      avgRating: reviewCount > 0 ? Number((ratingSum / reviewCount).toFixed(1)) : 0,
+    };
+  });
+
+  const totalProducts = productsResult.results.length;
+  const inStockProducts = productsResult.results.filter((p) => p.in_stock === 1).length;
+
+  return json({
+    metrics: {
+      totalUsers: usersTotalRow?.count ?? 0,
+      monthlyActiveUsers: usersMauRow?.count ?? 0,
+      totalShops: shops.length,
+      totalProducts,
+      inStockProducts,
+      totalReviews: reviewsResult.results.length,
+      sellerAccounts: portalStatsRow?.seller_accounts ?? 0,
+      adminAccounts: portalStatsRow?.admin_accounts ?? 0,
+      pendingSellers: portalStatsRow?.pending_sellers ?? 0,
+      totalOrders: orderSummaryRow?.order_count ?? 0,
+      totalSales: Number((orderSummaryRow?.total_sales ?? 0).toFixed(2)),
+      pendingApplications: pendingAppsRow?.count ?? 0,
+    },
+    categories: Array.from(categoryMap.entries()).map(([name, count]) => ({ name, count })),
+    shops,
+    recentLogins: recentLoginsResult.results.map((row) => ({
+      id: row.log_id,
+      email: row.email,
+      role: row.role,
+      portal: row.portal,
+      loggedInAt: row.logged_in_at,
+    })),
+  }, 200, origin);
+}
+
+async function getSellerOverview(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const account = await env.DB.prepare(
+    `SELECT role, shop_id, display_name, email, status FROM portal_accounts WHERE firebase_uid = ?`,
+  ).bind(claims.sub!).first<{
+    role: string;
+    shop_id: string | null;
+    display_name: string;
+    email: string;
+    status: string;
+  }>();
+
+  if (!account || (account.role !== "seller" && account.role !== "admin")) {
+    return json({ error: "Seller access is required." }, 403, origin);
+  }
+
+  const targetShopId = account.shop_id || "daily-tail-haven";
+  const [shopRow, productsResult, reviewsResult, messagesRow, salesRow] = await Promise.all([
+    env.DB.prepare(
+      `SELECT shop_id, name, location, description, badge FROM goodies_shops WHERE shop_id = ?`,
+    ).bind(targetShopId).first<{
+      shop_id: string;
+      name: string;
+      location: string;
+      description: string;
+      badge: string;
+    }>(),
+    env.DB.prepare(
+      `SELECT product_id, name, category, price, original_price, in_stock, stock_qty, badge
+       FROM goodies_products
+       WHERE shop_id = ?
+       ORDER BY sort_order ASC, name ASC`,
+    ).bind(targetShopId).all<{
+      product_id: string;
+      name: string;
+      category: string;
+      price: number;
+      original_price: number;
+      in_stock: number;
+      stock_qty: number;
+      badge: string | null;
+    }>(),
+    env.DB.prepare(
+      `SELECT r.product_id, r.rating
+       FROM goodies_product_reviews r
+       INNER JOIN goodies_products p ON p.product_id = r.product_id
+       WHERE p.shop_id = ?`,
+    ).bind(targetShopId).all<{ product_id: string; rating: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM goodies_shop_messages WHERE shop_id = ?`,
+    ).bind(targetShopId).first<{ count: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS total_sales
+       FROM goodies_orders WHERE shop_id = ?`,
+    ).bind(targetShopId).first<{ order_count: number; total_sales: number }>(),
+  ]);
+
+  const reviewStats = new Map<string, { count: number; sum: number }>();
+  let totalRatingSum = 0;
+  for (const r of reviewsResult.results) {
+    totalRatingSum += r.rating;
+    const cur = reviewStats.get(r.product_id) ?? { count: 0, sum: 0 };
+    cur.count += 1;
+    cur.sum += r.rating;
+    reviewStats.set(r.product_id, cur);
+  }
+
+  const categoryMap = new Map<string, number>();
+  const products = productsResult.results.map((p) => {
+    categoryMap.set(p.category, (categoryMap.get(p.category) ?? 0) + 1);
+    const rev = reviewStats.get(p.product_id);
+    return {
+      id: p.product_id,
+      name: p.name,
+      category: p.category,
+      price: p.price,
+      originalPrice: p.original_price,
+      inStock: p.in_stock === 1,
+      stockQty: p.stock_qty ?? (p.in_stock === 1 ? 25 : 0),
+      badge: p.badge,
+      reviewCount: rev?.count ?? 0,
+      avgRating: rev && rev.count > 0 ? Number((rev.sum / rev.count).toFixed(1)) : 0,
+    };
+  });
+
+  const inStockCount = products.filter((p) => p.inStock).length;
+  const totalReviews = reviewsResult.results.length;
+
+  return json({
+    shop: shopRow
+      ? {
+          id: shopRow.shop_id,
+          name: shopRow.name,
+          location: shopRow.location,
+          description: shopRow.description,
+          badge: shopRow.badge,
+        }
+      : {
+          id: targetShopId,
+          name: account.display_name || "Your Goodies Shop",
+          location: "Metro Manila, PH",
+          description: "",
+          badge: "SELLER",
+        },
+    metrics: {
+      totalProducts: products.length,
+      inStockProducts: inStockCount,
+      outOfStockProducts: products.length - inStockCount,
+      totalReviews,
+      avgRating: totalReviews > 0 ? Number((totalRatingSum / totalReviews).toFixed(1)) : 0,
+      totalMessages: messagesRow?.count ?? 0,
+      totalOrders: salesRow?.order_count ?? 0,
+      totalSales: Number((salesRow?.total_sales ?? 0).toFixed(2)),
+    },
+    categories: Array.from(categoryMap.entries()).map(([name, count]) => ({ name, count })),
+    products,
+  }, 200, origin);
+}
+
+async function resolveSellerContext(
+  env: Env,
+  uid: string,
+): Promise<{ shopId: string; shopName: string; shopLocation: string } | null> {
+  const account = await env.DB.prepare(
+    `SELECT role, shop_id, status FROM portal_accounts WHERE firebase_uid = ?`,
+  ).bind(uid).first<{ role: string; shop_id: string | null; status: string }>();
+  if (!account || (account.role !== "seller" && account.role !== "admin") || account.status === "suspended") {
+    return null;
+  }
+  const shopId = account.shop_id || "daily-tail-haven";
+  const shop = await env.DB.prepare(
+    `SELECT name, location FROM goodies_shops WHERE shop_id = ?`,
+  ).bind(shopId).first<{ name: string; location: string }>();
+  return {
+    shopId,
+    shopName: shop?.name ?? "Daily Tail Pet Haven",
+    shopLocation: shop?.location ?? "Metro Manila, PH",
+  };
+}
+
+async function listSellerProducts(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const { results } = await env.DB.prepare(
+    `SELECT product_id, name, category, description, details, package_size,
+            image_asset, price, original_price, in_stock, stock_qty, badge, sort_order
+     FROM goodies_products
+     WHERE shop_id = ?
+     ORDER BY sort_order ASC, name ASC`,
+  ).bind(ctx.shopId).all<{
+    product_id: string;
+    name: string;
+    category: string;
+    description: string;
+    details: string;
+    package_size: string;
+    image_asset: string;
+    price: number;
+    original_price: number;
+    in_stock: number;
+    stock_qty: number;
+    badge: string | null;
+    sort_order: number;
+  }>();
+
+  return json({
+    shopId: ctx.shopId,
+    shopName: ctx.shopName,
+    products: results.map((p) => ({
+      id: p.product_id,
+      name: p.name,
+      category: p.category,
+      description: p.description,
+      details: p.details,
+      packageSize: p.package_size,
+      imageAsset: p.image_asset,
+      price: p.price,
+      originalPrice: p.original_price,
+      inStock: p.in_stock === 1,
+      stockQty: p.stock_qty ?? (p.in_stock === 1 ? 25 : 0),
+      badge: p.badge ?? "",
+    })),
+  }, 200, origin);
+}
+
+async function saveSellerProduct(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const body = await request.json() as Record<string, unknown>;
+  const existingId = String(body.id ?? "").trim();
+  const productId = existingId || `p_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+  const name = String(body.name ?? "").trim().slice(0, 120);
+  const category = String(body.category ?? "Dog Food").trim().slice(0, 60);
+  const description = String(body.description ?? "").trim().slice(0, 240);
+  const details = String(body.details ?? description).trim().slice(0, 1200);
+  const packageSize = String(body.packageSize ?? "Standard").trim().slice(0, 60);
+  const imageAsset = String(body.imageAsset ?? "assets/images/pet_shop/orijen.png").trim();
+  const price = Math.max(0, Number(body.price ?? 0));
+  const originalPrice = Math.max(price, Number(body.originalPrice ?? price));
+  const stockQty = Math.max(0, Math.round(Number(body.stockQty ?? 25)));
+  const inStock = body.inStock === false || stockQty === 0 ? 0 : 1;
+  const badge = String(body.badge ?? "").trim().slice(0, 40) || null;
+
+  if (!name || price <= 0) {
+    return json({ error: "Product name and price (> 0) are required." }, 400, origin);
+  }
+
+  if (existingId) {
+    const owned = await env.DB.prepare(
+      `SELECT product_id FROM goodies_products WHERE product_id = ? AND shop_id = ?`,
+    ).bind(existingId, ctx.shopId).first<{ product_id: string }>();
+    if (!owned) {
+      return json({ error: "Product not found in your shop." }, 404, origin);
+    }
+    await env.DB.prepare(
+      `UPDATE goodies_products
+       SET name = ?, category = ?, description = ?, details = ?, package_size = ?,
+           image_asset = ?, price = ?, original_price = ?, in_stock = ?, stock_qty = ?,
+           badge = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE product_id = ? AND shop_id = ?`,
+    ).bind(
+      name, category, description, details, packageSize,
+      imageAsset, price, originalPrice, inStock, stockQty,
+      badge, existingId, ctx.shopId,
+    ).run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO goodies_products (
+         product_id, shop_id, name, category, description, details, package_size,
+         image_asset, product_url, price, original_price, in_stock, stock_qty,
+         badge, seller_name, seller_location, is_official_seller, sort_order
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 50)`,
+    ).bind(
+      productId, ctx.shopId, name, category, description, details, packageSize,
+      imageAsset, price, originalPrice, inStock, stockQty,
+      badge, ctx.shopName, ctx.shopLocation,
+    ).run();
+  }
+
+  return json({ id: productId, saved: true }, existingId ? 200 : 201, origin);
+}
+
+async function deleteSellerProduct(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const body = await request.json() as Record<string, unknown>;
+  const productId = String(body.id ?? "").trim();
+  if (!productId) return json({ error: "Product id is required." }, 400, origin);
+
+  await env.DB.prepare(
+    `DELETE FROM goodies_products WHERE product_id = ? AND shop_id = ?`,
+  ).bind(productId, ctx.shopId).run();
+
+  return json({ id: productId, deleted: true }, 200, origin);
+}
+
+async function updateSellerStock(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const body = await request.json() as Record<string, unknown>;
+  const productId = String(body.id ?? "").trim();
+  const stockQty = Math.max(0, Math.round(Number(body.stockQty ?? 0)));
+  const inStock = body.inStock === false || stockQty === 0 ? 0 : 1;
+  if (!productId) return json({ error: "Product id is required." }, 400, origin);
+
+  await env.DB.prepare(
+    `UPDATE goodies_products
+     SET stock_qty = ?, in_stock = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE product_id = ? AND shop_id = ?`,
+  ).bind(stockQty, inStock, productId, ctx.shopId).run();
+
+  return json({ id: productId, stockQty, inStock: inStock === 1 }, 200, origin);
+}
+
+async function getSellerSales(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const [ordersResult, itemsResult] = await Promise.all([
+    env.DB.prepare(
+      `SELECT order_id, buyer_email, buyer_name, status, total_amount,
+              payment_method, delivery_address, tracking_number, created_at
+       FROM goodies_orders
+       WHERE shop_id = ?
+       ORDER BY created_at DESC`,
+    ).bind(ctx.shopId).all<{
+      order_id: string;
+      buyer_email: string;
+      buyer_name: string;
+      status: string;
+      total_amount: number;
+      payment_method: string;
+      delivery_address: string;
+      tracking_number: string;
+      created_at: string;
+    }>(),
+    env.DB.prepare(
+      `SELECT order_id, SUM(quantity) AS item_count
+       FROM goodies_order_items WHERE shop_id = ? GROUP BY order_id`,
+    ).bind(ctx.shopId).all<{ order_id: string; item_count: number }>(),
+  ]);
+
+  const itemCounts = new Map(itemsResult.results.map((r) => [r.order_id, r.item_count]));
+  const orders = ordersResult.results.map((o) => ({
+    id: o.order_id,
+    buyerEmail: o.buyer_email,
+    buyerName: o.buyer_name,
+    status: o.status,
+    totalAmount: o.total_amount,
+    paymentMethod: o.payment_method,
+    deliveryAddress: o.delivery_address,
+    trackingNumber: o.tracking_number,
+    itemCount: itemCounts.get(o.order_id) ?? 1,
+    createdAt: o.created_at,
+  }));
+
+  const totalRevenue = orders.reduce((s, o) => s + o.totalAmount, 0);
+  return json({
+    summary: {
+      totalRevenue: Number(totalRevenue.toFixed(2)),
+      totalOrders: orders.length,
+      processingCount: orders.filter((o) => o.status === "processing").length,
+      deliveringCount: orders.filter((o) => o.status === "beingDelivered").length,
+      deliveredCount: orders.filter((o) => o.status === "delivered").length,
+    },
+    orders,
+  }, 200, origin);
+}
+
+async function updateSellerOrderStatus(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  const status = String(body.status ?? "").trim();
+  if (!orderId || !["processing", "beingDelivered", "delivered"].includes(status)) {
+    return json({ error: "Valid orderId and status are required." }, 400, origin);
+  }
+
+  await env.DB.prepare(
+    `UPDATE goodies_orders SET status = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE order_id = ? AND shop_id = ?`,
+  ).bind(status, orderId, ctx.shopId).run();
+
+  return json({ orderId, status }, 200, origin);
+}
+
+async function listSellerMessages(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const [messagesResult, profilesResult] = await Promise.all([
+    env.DB.prepare(
+      `SELECT message_id, firebase_uid, sender_role, message_text, product_id, created_at
+       FROM goodies_shop_messages
+       WHERE shop_id = ?
+       ORDER BY created_at ASC`,
+    ).bind(ctx.shopId).all<{
+      message_id: string;
+      firebase_uid: string;
+      sender_role: string;
+      message_text: string;
+      product_id: string | null;
+      created_at: string;
+    }>(),
+    env.DB.prepare(
+      `SELECT firebase_uid, display_name, email FROM user_profiles`,
+    ).all<{ firebase_uid: string; display_name: string; email: string }>(),
+  ]);
+
+  const profileMap = new Map(profilesResult.results.map((p) => [p.firebase_uid, p]));
+  const threadMap = new Map<string, {
+    buyerUid: string;
+    buyerName: string;
+    buyerEmail: string;
+    messages: Array<{
+      id: string;
+      senderRole: string;
+      text: string;
+      productId: string | null;
+      createdAt: string;
+    }>;
+  }>();
+
+  for (const m of messagesResult.results) {
+    let thread = threadMap.get(m.firebase_uid);
+    if (!thread) {
+      const prof = profileMap.get(m.firebase_uid);
+      thread = {
+        buyerUid: m.firebase_uid,
+        buyerName: prof?.display_name || "Pet Parent",
+        buyerEmail: prof?.email || "",
+        messages: [],
+      };
+      threadMap.set(m.firebase_uid, thread);
+    }
+    thread.messages.push({
+      id: m.message_id,
+      senderRole: m.sender_role,
+      text: m.message_text,
+      productId: m.product_id,
+      createdAt: m.created_at,
+    });
+  }
+
+  return json({ threads: Array.from(threadMap.values()) }, 200, origin);
+}
+
+async function replySellerMessage(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  const ctx = await resolveSellerContext(env, claims.sub!);
+  if (!ctx) return json({ error: "Active seller access is required." }, 403, origin);
+
+  const body = await request.json() as Record<string, unknown>;
+  const buyerUid = String(body.buyerUid ?? "").trim();
+  const text = String(body.text ?? "").trim().slice(0, 1000);
+  if (!buyerUid || !text) {
+    return json({ error: "buyerUid and message text are required." }, 400, origin);
+  }
+
+  const messageId = `msg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO goodies_shop_messages (message_id, shop_id, firebase_uid, sender_role, message_text, created_at)
+     VALUES (?, ?, ?, 'shop', ?, ?)`,
+  ).bind(messageId, ctx.shopId, buyerUid, text, now).run();
+
+  return json({
+    message: {
+      id: messageId,
+      senderRole: "shop",
+      text,
+      createdAt: now,
+    },
+  }, 201, origin);
+}
+
+async function isAdminUser(env: Env, uid: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT role FROM portal_accounts WHERE firebase_uid = ?`,
+  ).bind(uid).first<{ role: string }>();
+  return row?.role === "admin";
+}
+
+async function createGoodiesOrder(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "A JSON order body is required." }, 400, origin);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ error: "Invalid order payload." }, 400, origin);
+  }
+  const payload = body as Record<string, unknown>;
+  const orderId = String(payload.orderId ?? `DT-${Date.now()}`).trim();
+  const sellerName = String(payload.sellerName ?? "Daily Tail Pet Haven").trim();
+  const shopId = String(payload.shopId ?? "daily-tail-haven").trim() || "daily-tail-haven";
+  const subtotal = Number(payload.subtotal ?? 0);
+  const shippingFee = Number(payload.shippingFee ?? 0);
+  const discount = Number(payload.discount ?? 0);
+  const totalAmount = Number(payload.totalAmount ?? 0);
+  const paymentMethod = String(payload.paymentMethod ?? "").trim();
+  const deliveryAddress = String(payload.deliveryAddress ?? "").trim();
+  const buyerName = String(payload.buyerName ?? claims.name ?? "").trim();
+  const trackingNumber = String(payload.trackingNumber ?? "").trim();
+  const items = Array.isArray(payload.items) ? payload.items : [];
+
+  await env.DB.prepare(
+    `INSERT INTO goodies_orders (
+       order_id, firebase_uid, buyer_email, buyer_name, shop_id, seller_name,
+       status, subtotal, shipping_fee, discount, total_amount, payment_method,
+       delivery_address, tracking_number
+     ) VALUES (?, ?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(order_id) DO NOTHING`,
+  ).bind(
+    orderId,
+    claims.sub!,
+    (claims.email ?? "").trim(),
+    buyerName,
+    shopId,
+    sellerName,
+    subtotal,
+    shippingFee,
+    discount,
+    totalAmount,
+    paymentMethod,
+    deliveryAddress,
+    trackingNumber,
+  ).run();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i] as Record<string, unknown>;
+    const itemId = `${orderId}_item_${i + 1}`;
+    await env.DB.prepare(
+      `INSERT INTO goodies_order_items (
+         item_id, order_id, product_id, shop_id, product_name, package_size, price, quantity
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(item_id) DO NOTHING`,
+    ).bind(
+      itemId,
+      orderId,
+      String(item.productId ?? ""),
+      String(item.shopId ?? shopId),
+      String(item.name ?? ""),
+      String(item.packageSize ?? ""),
+      Number(item.price ?? 0),
+      Math.max(1, Number(item.quantity ?? 1)),
+    ).run();
+  }
+
+  return json({ orderId, status: "processing" }, 201, origin);
+}
+
+async function submitSellerApplication(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims | null,
+  origin: string | null,
+): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "A JSON application body is required." }, 400, origin);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ error: "Invalid application payload." }, 400, origin);
+  }
+  const payload = body as Record<string, unknown>;
+  const shopName = String(payload.shopName ?? "").trim().slice(0, 120);
+  const ownerName = String(payload.ownerName ?? "").trim().slice(0, 120);
+  const phone = String(payload.phone ?? "").trim().slice(0, 40);
+  const email = String(payload.email ?? claims?.email ?? "").trim().slice(0, 120);
+  const address = String(payload.address ?? "").trim().slice(0, 200);
+  const category = String(payload.category ?? "").trim().slice(0, 80);
+  const businessType = String(payload.businessType ?? "").trim().slice(0, 80);
+  const payoutMethod = String(payload.payoutMethod ?? "").trim().slice(0, 60);
+
+  if (!shopName || !ownerName) {
+    return json({ error: "Shop name and owner name are required." }, 400, origin);
+  }
+
+  const applicationId = String(payload.applicationId ?? `app_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`).trim();
+  await env.DB.prepare(
+    `INSERT INTO seller_applications (
+       application_id, firebase_uid, shop_name, owner_name, phone, email, address,
+       category, business_type, payout_method, status
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+  ).bind(
+    applicationId,
+    claims?.sub ?? "",
+    shopName,
+    ownerName,
+    phone,
+    email,
+    address,
+    category,
+    businessType,
+    payoutMethod,
+  ).run();
+
+  return json({ applicationId, status: "pending" }, 201, origin);
+}
+
+async function getAdminUsers(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const [usersResult, petsCountResult, portalAccountsResult] = await Promise.all([
+    env.DB.prepare(
+      `SELECT firebase_uid, display_name, email, created_at, updated_at
+       FROM user_profiles
+       ORDER BY updated_at DESC
+       LIMIT 200`,
+    ).all<{ firebase_uid: string; display_name: string; email: string; created_at: string; updated_at: string }>(),
+    env.DB.prepare(
+      `SELECT firebase_uid, COUNT(*) AS pet_count FROM user_pets GROUP BY firebase_uid`,
+    ).all<{ firebase_uid: string; pet_count: number }>(),
+    env.DB.prepare(
+      `SELECT firebase_uid, role, status FROM portal_accounts`,
+    ).all<{ firebase_uid: string; role: string; status: string }>(),
+  ]);
+
+  const petsMap = new Map(petsCountResult.results.map((r) => [r.firebase_uid, r.pet_count]));
+  const portalMap = new Map(portalAccountsResult.results.map((r) => [r.firebase_uid, r]));
+
+  const users = usersResult.results.map((u) => {
+    const p = portalMap.get(u.firebase_uid);
+    const isMau = u.updated_at >= thirtyDaysAgo;
+    return {
+      uid: u.firebase_uid,
+      displayName: u.display_name || "Pet Parent",
+      email: u.email,
+      petCount: petsMap.get(u.firebase_uid) ?? 0,
+      portalRole: p?.role ?? "buyer",
+      isMau,
+      createdAt: u.created_at,
+      updatedAt: u.updated_at,
+    };
+  });
+
+  return json({
+    summary: {
+      totalUsers: users.length,
+      monthlyActiveUsers: users.filter((u) => u.isMau).length,
+      withPets: users.filter((u) => u.petCount > 0).length,
+    },
+    users,
+  }, 200, origin);
+}
+
+async function getAdminSellers(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const [shopsResult, productsResult, reviewsResult, ordersResult, sellerAccountsResult] = await Promise.all([
+    env.DB.prepare(
+      `SELECT shop_id, name, location, description, is_official, badge FROM goodies_shops ORDER BY sort_order ASC, name ASC`,
+    ).all<{ shop_id: string; name: string; location: string; description: string; is_official: number; badge: string }>(),
+    env.DB.prepare(
+      `SELECT product_id, shop_id, in_stock FROM goodies_products`,
+    ).all<{ product_id: string; shop_id: string; in_stock: number }>(),
+    env.DB.prepare(
+      `SELECT product_id, rating FROM goodies_product_reviews`,
+    ).all<{ product_id: string; rating: number }>(),
+    env.DB.prepare(
+      `SELECT shop_id, COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS total_sales
+       FROM goodies_orders GROUP BY shop_id`,
+    ).all<{ shop_id: string; order_count: number; total_sales: number }>(),
+    env.DB.prepare(
+      `SELECT firebase_uid, email, display_name, shop_id, status, last_login_at
+       FROM portal_accounts WHERE role = 'seller' ORDER BY last_login_at DESC`,
+    ).all<{ firebase_uid: string; email: string; display_name: string; shop_id: string | null; status: string; last_login_at: string }>(),
+  ]);
+
+  const revByProduct = new Map<string, { count: number; sum: number }>();
+  for (const r of reviewsResult.results) {
+    const cur = revByProduct.get(r.product_id) ?? { count: 0, sum: 0 };
+    cur.count += 1;
+    cur.sum += r.rating;
+    revByProduct.set(r.product_id, cur);
+  }
+  const orderByShop = new Map(ordersResult.results.map((o) => [o.shop_id, o]));
+
+  const shops = shopsResult.results.map((s) => {
+    const prods = productsResult.results.filter((p) => p.shop_id === s.shop_id);
+    let reviewCount = 0;
+    let ratingSum = 0;
+    for (const p of prods) {
+      const r = revByProduct.get(p.product_id);
+      if (r) {
+        reviewCount += r.count;
+        ratingSum += r.sum;
+      }
+    }
+    const ord = orderByShop.get(s.shop_id);
+    return {
+      id: s.shop_id,
+      name: s.name,
+      location: s.location,
+      badge: s.badge,
+      productCount: prods.length,
+      inStockCount: prods.filter((p) => p.in_stock === 1).length,
+      reviewCount,
+      avgRating: reviewCount > 0 ? Number((ratingSum / reviewCount).toFixed(1)) : 0,
+      orderCount: ord?.order_count ?? 0,
+      totalSales: Number((ord?.total_sales ?? 0).toFixed(2)),
+    };
+  });
+
+  const sellerAccounts = sellerAccountsResult.results.map((a) => ({
+    uid: a.firebase_uid,
+    email: a.email,
+    displayName: a.display_name,
+    shopId: a.shop_id,
+    status: a.status,
+    lastLoginAt: a.last_login_at,
+  }));
+
+  return json({ shops, sellerAccounts }, 200, origin);
+}
+
+async function updateSellerAccountStatus(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const body = await request.json() as Record<string, unknown>;
+  const uid = String(body.uid ?? "").trim();
+  const status = body.status === "suspended" ? "suspended" : "active";
+  const shopId = body.shopId === undefined ? undefined : (String(body.shopId ?? "").trim() || null);
+  if (!uid) return json({ error: "Seller uid is required." }, 400, origin);
+
+  if (shopId !== undefined) {
+    await env.DB.prepare(
+      `UPDATE portal_accounts SET status = ?, shop_id = ?, updated_at = ? WHERE firebase_uid = ? AND role = 'seller'`,
+    ).bind(status, shopId, new Date().toISOString(), uid).run();
+  } else {
+    await env.DB.prepare(
+      `UPDATE portal_accounts SET status = ?, updated_at = ? WHERE firebase_uid = ? AND role = 'seller'`,
+    ).bind(status, new Date().toISOString(), uid).run();
+  }
+  return json({ uid, status }, 200, origin);
+}
+
+async function getAdminSales(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const [ordersResult, itemsResult] = await Promise.all([
+    env.DB.prepare(
+      `SELECT order_id, buyer_email, buyer_name, shop_id, seller_name, status,
+              subtotal, shipping_fee, discount, total_amount, payment_method,
+              delivery_address, tracking_number, created_at
+       FROM goodies_orders
+       ORDER BY created_at DESC
+       LIMIT 200`,
+    ).all<{
+      order_id: string;
+      buyer_email: string;
+      buyer_name: string;
+      shop_id: string;
+      seller_name: string;
+      status: string;
+      subtotal: number;
+      shipping_fee: number;
+      discount: number;
+      total_amount: number;
+      payment_method: string;
+      delivery_address: string;
+      tracking_number: string;
+      created_at: string;
+    }>(),
+    env.DB.prepare(
+      `SELECT order_id, SUM(quantity) AS item_count FROM goodies_order_items GROUP BY order_id`,
+    ).all<{ order_id: string; item_count: number }>(),
+  ]);
+
+  const itemCounts = new Map(itemsResult.results.map((r) => [r.order_id, r.item_count]));
+  const orders = ordersResult.results.map((o) => ({
+    id: o.order_id,
+    buyerEmail: o.buyer_email,
+    buyerName: o.buyer_name,
+    shopId: o.shop_id,
+    sellerName: o.seller_name,
+    status: o.status,
+    totalAmount: o.total_amount,
+    paymentMethod: o.payment_method,
+    deliveryAddress: o.delivery_address,
+    trackingNumber: o.tracking_number,
+    itemCount: itemCounts.get(o.order_id) ?? 1,
+    createdAt: o.created_at,
+  }));
+
+  const totalRevenue = orders.reduce((s, o) => s + o.totalAmount, 0);
+  return json({
+    summary: {
+      totalRevenue: Number(totalRevenue.toFixed(2)),
+      totalOrders: orders.length,
+      avgOrderValue: orders.length > 0 ? Number((totalRevenue / orders.length).toFixed(2)) : 0,
+      processingCount: orders.filter((o) => o.status === "processing").length,
+      deliveringCount: orders.filter((o) => o.status === "beingDelivered").length,
+      deliveredCount: orders.filter((o) => o.status === "delivered").length,
+    },
+    orders,
+  }, 200, origin);
+}
+
+async function updateOrderStatus(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  const status = String(body.status ?? "").trim();
+  if (!orderId || !["processing", "beingDelivered", "delivered"].includes(status)) {
+    return json({ error: "Valid orderId and status are required." }, 400, origin);
+  }
+  await env.DB.prepare(
+    `UPDATE goodies_orders SET status = ?, updated_at = ? WHERE order_id = ?`,
+  ).bind(status, new Date().toISOString(), orderId).run();
+  return json({ orderId, status }, 200, origin);
+}
+
+async function getAdminApplications(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT application_id, firebase_uid, shop_name, owner_name, phone, email, address,
+            category, business_type, payout_method, status, approved_shop_id, reviewed_by,
+            reviewed_at, created_at
+     FROM seller_applications
+     ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC`,
+  ).all<{
+    application_id: string;
+    firebase_uid: string;
+    shop_name: string;
+    owner_name: string;
+    phone: string;
+    email: string;
+    address: string;
+    category: string;
+    business_type: string;
+    payout_method: string;
+    status: string;
+    approved_shop_id: string | null;
+    reviewed_by: string | null;
+    reviewed_at: string | null;
+    created_at: string;
+  }>();
+
+  return json({
+    applications: results.map((a) => ({
+      id: a.application_id,
+      uid: a.firebase_uid,
+      shopName: a.shop_name,
+      ownerName: a.owner_name,
+      phone: a.phone,
+      email: a.email,
+      address: a.address,
+      category: a.category,
+      businessType: a.business_type,
+      payoutMethod: a.payout_method,
+      status: a.status,
+      approvedShopId: a.approved_shop_id,
+      reviewedBy: a.reviewed_by,
+      reviewedAt: a.reviewed_at,
+      createdAt: a.created_at,
+    })),
+  }, 200, origin);
+}
+
+async function decideSellerApplication(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) {
+    return json({ error: "Admin access is required." }, 403, origin);
+  }
+  const body = await request.json() as Record<string, unknown>;
+  const applicationId = String(body.applicationId ?? "").trim();
+  const decision = body.decision === "approved" ? "approved" : body.decision === "rejected" ? "rejected" : "";
+  if (!applicationId || !decision) {
+    return json({ error: "applicationId and decision (approved/rejected) are required." }, 400, origin);
+  }
+
+  const appRow = await env.DB.prepare(
+    `SELECT application_id, firebase_uid, shop_name, owner_name, email, address, category, business_type
+     FROM seller_applications WHERE application_id = ?`,
+  ).bind(applicationId).first<{
+    application_id: string;
+    firebase_uid: string;
+    shop_name: string;
+    owner_name: string;
+    email: string;
+    address: string;
+    category: string;
+    business_type: string;
+  }>();
+
+  if (!appRow) {
+    return json({ error: "Application not found." }, 404, origin);
+  }
+
+  const now = new Date().toISOString();
+  let approvedShopId: string | null = null;
+
+  if (decision === "approved") {
+    const slug = appRow.shop_name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 28) || "shop";
+    approvedShopId = `${slug}-${applicationId.slice(-4).toLowerCase()}`;
+
+    await env.DB.prepare(
+      `INSERT INTO goodies_shops (shop_id, name, location, description, is_official, badge, sort_order)
+       VALUES (?, ?, ?, ?, 1, 'PARTNER SHOP', 10)
+       ON CONFLICT(shop_id) DO UPDATE SET
+         name = excluded.name,
+         location = excluded.location,
+         description = excluded.description,
+         updated_at = CURRENT_TIMESTAMP`,
+    ).bind(
+      approvedShopId,
+      appRow.shop_name,
+      appRow.address || "Metro Manila, PH",
+      `${appRow.category} · ${appRow.business_type}`,
+    ).run();
+
+    if (appRow.firebase_uid) {
+      await env.DB.prepare(
+        `INSERT INTO portal_accounts (firebase_uid, email, display_name, role, shop_id, status, last_login_at, updated_at)
+         VALUES (?, ?, ?, 'seller', ?, 'active', ?, ?)
+         ON CONFLICT(firebase_uid) DO UPDATE SET
+           role = 'seller',
+           shop_id = excluded.shop_id,
+           status = 'active',
+           updated_at = excluded.updated_at`,
+      ).bind(
+        appRow.firebase_uid,
+        appRow.email,
+        appRow.shop_name,
+        approvedShopId,
+        now,
+        now,
+      ).run();
+    }
+  }
+
+  await env.DB.prepare(
+    `UPDATE seller_applications
+     SET status = ?, approved_shop_id = ?, reviewed_by = ?, reviewed_at = ?
+     WHERE application_id = ?`,
+  ).bind(decision, approvedShopId, claims.email ?? claims.sub!, now, applicationId).run();
+
+  return json({
+    applicationId,
+    status: decision,
+    approvedShopId,
+  }, 200, origin);
+}
+
 async function authenticate(request: Request, env: Env): Promise<FirebaseClaims | null> {
   const authorization = request.headers.get("Authorization");
   const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -935,6 +2065,176 @@ export default {
         return await getPortalAccount(env, claims, origin);
       } catch (_) {
         return json({ error: "Could not load portal account." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/goodies/orders" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await createGoodiesOrder(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not save order." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/goodies/seller-applications" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      try {
+        return await submitSellerApplication(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not submit seller application." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/overview" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getAdminOverview(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load admin overview." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/users" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getAdminUsers(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load users." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/sellers" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getAdminSellers(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load sellers." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/sellers/account-status" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await updateSellerAccountStatus(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not update seller status." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/sales" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getAdminSales(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load sales & orders." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/orders/status" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await updateOrderStatus(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not update order status." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/applications" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getAdminApplications(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load seller applications." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/admin/applications/decision" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await decideSellerApplication(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not process seller application." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/overview" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getSellerOverview(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load seller overview." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/products" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await listSellerProducts(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load seller products." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/products/save" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await saveSellerProduct(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not save product." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/products/delete" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await deleteSellerProduct(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not delete product." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/stock" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await updateSellerStock(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not update stock." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/sales" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await getSellerSales(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load seller sales." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/orders/status" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await updateSellerOrderStatus(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not update order status." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/messages" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await listSellerMessages(env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not load buyer messages." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/portal/seller/messages/reply" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await replySellerMessage(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not send reply." }, 500, origin);
       }
     }
     if (url.pathname !== "/api/profile" && url.pathname !== "/api/data") return json({ error: "Not found." }, 404, origin);

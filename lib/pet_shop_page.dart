@@ -3448,6 +3448,41 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
     );
     globalGoodiesOrders.insert(0, newOrder);
 
+    unawaited(() async {
+      final api = GoodiesApi();
+      try {
+        await api.submitOrder(
+          orderId: orderId,
+          sellerName: seller,
+          shopId: widget.products.isNotEmpty
+              ? widget.products.keys.first.shopId
+              : 'daily-tail-haven',
+          subtotal: _subtotal,
+          shippingFee: _standardShippingFee -
+              (_freeShipping ? _standardShippingFee : 0),
+          discount: _discountAmount,
+          totalAmount: _grandTotal,
+          paymentMethod: _paymentLabel,
+          deliveryAddress: activeDeliveryAddress.fullAddress,
+          buyerName: activeDeliveryAddress.recipientName,
+          trackingNumber: newOrder.trackingNumber,
+          items: widget.products.entries
+              .map((e) => {
+                    'productId': e.key.id,
+                    'shopId': e.key.shopId,
+                    'name': e.key.name,
+                    'packageSize': e.key.packageSize,
+                    'price': e.key.price,
+                    'quantity': e.value,
+                  })
+              .toList(),
+        );
+      } catch (_) {
+      } finally {
+        api.close();
+      }
+    }());
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,

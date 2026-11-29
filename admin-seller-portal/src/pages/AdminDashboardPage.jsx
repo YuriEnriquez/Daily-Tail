@@ -1,0 +1,785 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  CheckCircle2,
+  ClipboardCheck,
+  LayoutDashboard,
+  Package,
+  RefreshCw,
+  ShoppingBag,
+  Star,
+  Store,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import DashboardShell from '../components/DashboardShell';
+import {
+  decideSellerApplication,
+  fetchAdminApplications,
+  fetchAdminOverview,
+  fetchAdminSales,
+  fetchAdminSellers,
+  fetchAdminUsers,
+  updateAdminOrderStatus,
+  updateSellerAccountStatus,
+} from '../portalApi';
+
+const ADMIN_NAV = [
+  {
+    title: 'Main',
+    items: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }],
+  },
+  {
+    title: 'Platform',
+    items: [
+      { id: 'users', label: 'Users & MAU', icon: Users },
+      { id: 'sellers', label: 'Sellers Performance', icon: BarChart3 },
+      { id: 'sales', label: 'Sales & Orders', icon: ShoppingBag },
+      { id: 'applications', label: 'Seller Applications', icon: ClipboardCheck },
+    ],
+  },
+];
+
+const NAV_TITLES = {
+  overview: 'Overview',
+  users: 'Users & MAU',
+  sellers: 'Sellers Performance',
+  sales: 'Sales & Orders',
+  applications: 'Seller Applications',
+};
+
+export default function AdminDashboardPage({
+  user,
+  portalAccount,
+  dark,
+  onToggleDark,
+  onSignOut,
+  busy,
+}) {
+  const [activeTab, setActiveTab] = useState('overview');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const [overview, setOverview] = useState(null);
+  const [usersData, setUsersData] = useState(null);
+  const [sellersData, setSellersData] = useState(null);
+  const [salesData, setSalesData] = useState(null);
+  const [appsData, setAppsData] = useState(null);
+
+  const loadTab = useCallback(
+    async (tab = activeTab) => {
+      setLoading(true);
+      setError('');
+      try {
+        if (tab === 'overview') {
+          setOverview(await fetchAdminOverview(user));
+        } else if (tab === 'users') {
+          setUsersData(await fetchAdminUsers(user));
+        } else if (tab === 'sellers') {
+          setSellersData(await fetchAdminSellers(user));
+        } else if (tab === 'sales') {
+          setSalesData(await fetchAdminSales(user));
+        } else if (tab === 'applications') {
+          setAppsData(await fetchAdminApplications(user));
+        }
+      } catch (err) {
+        setError(err.message || 'Could not load admin data.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeTab, user]
+  );
+
+  useEffect(() => {
+    loadTab(activeTab);
+  }, [activeTab, loadTab]);
+
+  async function handleToggleSellerStatus(acc) {
+    const nextStatus = acc.status === 'suspended' ? 'active' : 'suspended';
+    setActionBusy(true);
+    setError('');
+    try {
+      await updateSellerAccountStatus(user, { uid: acc.uid, status: nextStatus });
+      setNotice(`Seller ${acc.email} marked as ${nextStatus}.`);
+      await loadTab('sellers');
+    } catch (err) {
+      setError(err.message || 'Could not update seller status.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleOrderStatusChange(orderId, status) {
+    setActionBusy(true);
+    setError('');
+    try {
+      await updateAdminOrderStatus(user, { orderId, status });
+      setNotice(`Order #${orderId} updated to ${status}.`);
+      await loadTab('sales');
+    } catch (err) {
+      setError(err.message || 'Could not update order status.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleApplicationDecision(applicationId, decision) {
+    setActionBusy(true);
+    setError('');
+    try {
+      const res = await decideSellerApplication(user, { applicationId, decision });
+      setNotice(
+        decision === 'approved'
+          ? `Application approved and shop "${res.approvedShopId}" created in D1.`
+          : 'Application marked as rejected.'
+      );
+      await loadTab('applications');
+    } catch (err) {
+      setError(err.message || 'Could not process application.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const q = search.trim().toLowerCase();
+
+  return (
+    <DashboardShell
+      roleLabel="Daily Tail Admin"
+      pageTitle={NAV_TITLES[activeTab] || 'Overview'}
+      isAdmin
+      dark={dark}
+      onToggleDark={onToggleDark}
+      userEmail={portalAccount?.email || user.email}
+      userName={portalAccount?.displayName || user.displayName}
+      navSections={ADMIN_NAV}
+      activeNavId={activeTab}
+      onSelectNav={(item) => {
+        setActiveTab(item.id);
+        setNotice('');
+        setError('');
+      }}
+      onSignOut={onSignOut}
+      busy={busy}
+      searchQuery={search}
+      onSearchChange={setSearch}
+    >
+      <div className="sf-page-head">
+        <div>
+          <h1>{NAV_TITLES[activeTab]}</h1>
+          <p>
+            {activeTab === 'overview' &&
+              'Live platform snapshot from Daily Tail D1 across users, shops, sales, and logins.'}
+            {activeTab === 'users' &&
+              'Monthly active users (30-day window) and registered pet parent profiles.'}
+            {activeTab === 'sellers' &&
+              'Shop inventory, order sales, ratings, and seller portal account controls.'}
+            {activeTab === 'sales' &&
+              'Goodies orders, revenue totals, and fulfillment status management.'}
+            {activeTab === 'applications' &&
+              'Review pending seller applications and approve new Goodies shops.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="sf-refresh-btn"
+          onClick={() => loadTab(activeTab)}
+          disabled={loading || actionBusy}
+        >
+          <RefreshCw size={15} className={loading ? 'sf-spin' : ''} />
+          Refresh
+        </button>
+      </div>
+
+      {notice && (
+        <div className="sf-banner info">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {error && <div className="sf-banner error">{error}</div>}
+
+      {/* 1. OVERVIEW TAB */}
+      {activeTab === 'overview' && (() => {
+        const metrics = overview?.metrics || {};
+        const categories = overview?.categories || [];
+        const maxCategoryCount = Math.max(1, ...categories.map((c) => c.count));
+        const shops = (overview?.shops || []).filter(
+          (s) =>
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            s.location.toLowerCase().includes(q)
+        );
+        const recentLogins = overview?.recentLogins || [];
+
+        return (
+          <>
+            <section className="sf-kpi-grid">
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Monthly Active Users</span>
+                  <span className="sf-kpi-icon blue">
+                    <Users size={18} />
+                  </span>
+                </div>
+                <div className="sf-kpi-value">
+                  {loading ? '—' : metrics.monthlyActiveUsers ?? 0}
+                </div>
+                <div className="sf-kpi-sub">
+                  {metrics.totalUsers ?? 0} total registered profiles
+                </div>
+              </div>
+
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Active Shops</span>
+                  <span className="sf-kpi-icon sand">
+                    <Store size={18} />
+                  </span>
+                </div>
+                <div className="sf-kpi-value">
+                  {loading ? '—' : metrics.totalShops ?? 0}
+                </div>
+                <div className="sf-kpi-sub">
+                  {metrics.pendingApplications ?? 0} pending applications
+                </div>
+              </div>
+
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Total Sales</span>
+                  <span className="sf-kpi-icon peach">
+                    <ShoppingBag size={18} />
+                  </span>
+                </div>
+                <div className="sf-kpi-value">
+                  {loading ? '—' : `₱${Number(metrics.totalSales ?? 0).toFixed(2)}`}
+                </div>
+                <div className="sf-kpi-sub">
+                  {metrics.totalOrders ?? 0} orders recorded
+                </div>
+              </div>
+
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Listed Products</span>
+                  <span className="sf-kpi-icon pink">
+                    <Package size={18} />
+                  </span>
+                </div>
+                <div className="sf-kpi-value">
+                  {loading ? '—' : metrics.totalProducts ?? 0}
+                </div>
+                <div className="sf-kpi-sub">
+                  {metrics.inStockProducts ?? 0} in stock · {metrics.totalReviews ?? 0} reviews
+                </div>
+              </div>
+            </section>
+
+            <section className="sf-grid-2">
+              <div className="sf-panel">
+                <div className="sf-panel-head">
+                  <h2>Catalog Distribution by Category</h2>
+                  <p>Products stored across all Goodies shops</p>
+                </div>
+                {categories.length === 0 ? (
+                  <div className="sf-empty">No catalog data yet.</div>
+                ) : (
+                  <div className="sf-bars">
+                    {categories.map((cat) => (
+                      <div key={cat.name} className="sf-bar-row">
+                        <div className="sf-bar-meta">
+                          <span>{cat.name}</span>
+                          <strong>{cat.count}</strong>
+                        </div>
+                        <div className="sf-bar-track">
+                          <div
+                            className="sf-bar-fill"
+                            style={{
+                              width: `${Math.round((cat.count / maxCategoryCount) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="sf-panel">
+                <div className="sf-panel-head">
+                  <h2>Recent Portal Logins</h2>
+                  <p>Recorded in D1 `portal_login_logs`</p>
+                </div>
+                {recentLogins.length === 0 ? (
+                  <div className="sf-empty">No portal logins recorded yet.</div>
+                ) : (
+                  <div className="sf-activity-list">
+                    {recentLogins.map((log) => (
+                      <div key={log.id} className="sf-activity-item">
+                        <span
+                          className={`sf-dot ${log.portal === 'admin' ? 'peach' : 'blue'}`}
+                        />
+                        <div className="sf-activity-body">
+                          <strong>{log.email}</strong>
+                          <span>
+                            {log.portal.toUpperCase()} ·{' '}
+                            {new Date(log.loggedInAt).toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="sf-panel">
+              <div className="sf-panel-head">
+                <h2>Goodies Shops Overview</h2>
+                <p>Store performance and inventory summary from D1</p>
+              </div>
+              <div className="sf-table-wrap">
+                <table className="sf-table">
+                  <thead>
+                    <tr>
+                      <th>Shop</th>
+                      <th>Location</th>
+                      <th>Products</th>
+                      <th>In Stock</th>
+                      <th>Reviews</th>
+                      <th>Rating</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shops.map((shop) => (
+                      <tr key={shop.id}>
+                        <td>
+                          <div className="sf-table-primary">{shop.name}</div>
+                          <span className="sf-table-badge">{shop.badge || 'SHOP'}</span>
+                        </td>
+                        <td>{shop.location}</td>
+                        <td>{shop.productCount}</td>
+                        <td>{shop.inStockCount}</td>
+                        <td>{shop.reviewCount}</td>
+                        <td>
+                          <span className="sf-rating">
+                            <Star size={13} />
+                            {shop.avgRating > 0 ? shop.avgRating.toFixed(1) : '—'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        );
+      })()}
+
+      {/* 2. USERS & MAU TAB */}
+      {activeTab === 'users' && (() => {
+        const summary = usersData?.summary || {};
+        const users = (usersData?.users || []).filter(
+          (u) =>
+            !q ||
+            u.displayName.toLowerCase().includes(q) ||
+            u.email.toLowerCase().includes(q)
+        );
+        return (
+          <>
+            <section className="sf-kpi-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Monthly Active Users (30d)</span>
+                  <span className="sf-kpi-icon blue"><Activity size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">{loading ? '—' : summary.monthlyActiveUsers ?? 0}</div>
+                <div className="sf-kpi-sub">Active in the last 30 days</div>
+              </div>
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Total Registered Users</span>
+                  <span className="sf-kpi-icon sand"><Users size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">{loading ? '—' : summary.totalUsers ?? 0}</div>
+                <div className="sf-kpi-sub">Synced from Firebase Auth &amp; D1</div>
+              </div>
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Users With Pets</span>
+                  <span className="sf-kpi-icon pink"><Star size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">{loading ? '—' : summary.withPets ?? 0}</div>
+                <div className="sf-kpi-sub">Have at least 1 pet profile</div>
+              </div>
+            </section>
+
+            <section className="sf-panel">
+              <div className="sf-panel-head">
+                <h2>Registered Users</h2>
+                <p>Sorted by most recently active</p>
+              </div>
+              <div className="sf-table-wrap">
+                <table className="sf-table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>Email</th>
+                      <th>Pets</th>
+                      <th>Role</th>
+                      <th>30-Day Status</th>
+                      <th>Last Active</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((u) => (
+                      <tr key={u.uid}>
+                        <td className="sf-table-primary">{u.displayName}</td>
+                        <td>{u.email || '—'}</td>
+                        <td>{u.petCount}</td>
+                        <td><span className="sf-table-badge">{u.portalRole.toUpperCase()}</span></td>
+                        <td>
+                          <span className={`sf-stock-pill ${u.isMau ? 'in' : 'out'}`}>
+                            {u.isMau ? 'Active (30d)' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td>{new Date(u.updatedAt).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                    {users.length === 0 && !loading && (
+                      <tr><td colSpan={6} className="sf-empty">No users found.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        );
+      })()}
+
+      {/* 3. SELLERS PERFORMANCE TAB */}
+      {activeTab === 'sellers' && (() => {
+        const shops = (sellersData?.shops || []).filter(
+          (s) =>
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            s.location.toLowerCase().includes(q)
+        );
+        const accounts = (sellersData?.sellerAccounts || []).filter(
+          (a) =>
+            !q ||
+            a.email.toLowerCase().includes(q) ||
+            a.displayName.toLowerCase().includes(q)
+        );
+        return (
+          <>
+            <section className="sf-panel" style={{ marginBottom: 18 }}>
+              <div className="sf-panel-head">
+                <h2>Shop Performance</h2>
+                <p>Orders, sales revenue, inventory, and ratings per Goodies shop</p>
+              </div>
+              <div className="sf-table-wrap">
+                <table className="sf-table">
+                  <thead>
+                    <tr>
+                      <th>Shop</th>
+                      <th>Products</th>
+                      <th>In Stock</th>
+                      <th>Orders</th>
+                      <th>Total Sales</th>
+                      <th>Rating</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shops.map((s) => (
+                      <tr key={s.id}>
+                        <td>
+                          <div className="sf-table-primary">{s.name}</div>
+                          <span style={{ fontSize: 11.5, color: 'var(--dt-muted)' }}>
+                            {s.location}
+                          </span>
+                        </td>
+                        <td>{s.productCount}</td>
+                        <td>{s.inStockCount}</td>
+                        <td>{s.orderCount}</td>
+                        <td><strong>₱{Number(s.totalSales).toFixed(2)}</strong></td>
+                        <td>
+                          <span className="sf-rating">
+                            <Star size={13} />
+                            {s.avgRating > 0 ? `${s.avgRating.toFixed(1)} (${s.reviewCount})` : '—'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section className="sf-panel">
+              <div className="sf-panel-head">
+                <h2>Seller Portal Accounts</h2>
+                <p>Manage seller portal access and account status</p>
+              </div>
+              <div className="sf-table-wrap">
+                <table className="sf-table">
+                  <thead>
+                    <tr>
+                      <th>Seller</th>
+                      <th>Email</th>
+                      <th>Linked Shop</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {accounts.map((acc) => (
+                      <tr key={acc.uid}>
+                        <td className="sf-table-primary">{acc.displayName || 'Seller'}</td>
+                        <td>{acc.email}</td>
+                        <td>{acc.shopId || 'Unassigned'}</td>
+                        <td>
+                          <span className={`sf-stock-pill ${acc.status === 'active' ? 'in' : 'out'}`}>
+                            {acc.status}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="sf-action-btn"
+                            disabled={actionBusy}
+                            onClick={() => handleToggleSellerStatus(acc)}
+                          >
+                            {acc.status === 'suspended' ? 'Activate' : 'Suspend'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {accounts.length === 0 && !loading && (
+                      <tr><td colSpan={5} className="sf-empty">No seller portal accounts yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        );
+      })()}
+
+      {/* 4. SALES & ORDERS TAB */}
+      {activeTab === 'sales' && (() => {
+        const summary = salesData?.summary || {};
+        const orders = (salesData?.orders || []).filter(
+          (o) =>
+            !q ||
+            o.id.toLowerCase().includes(q) ||
+            o.sellerName.toLowerCase().includes(q) ||
+            o.buyerEmail.toLowerCase().includes(q)
+        );
+        return (
+          <>
+            <section className="sf-kpi-grid">
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Total Revenue</span>
+                  <span className="sf-kpi-icon blue"><ShoppingBag size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">
+                  {loading ? '—' : `₱${Number(summary.totalRevenue ?? 0).toFixed(2)}`}
+                </div>
+                <div className="sf-kpi-sub">Across all Goodies orders</div>
+              </div>
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Total Orders</span>
+                  <span className="sf-kpi-icon sand"><Package size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">{loading ? '—' : summary.totalOrders ?? 0}</div>
+                <div className="sf-kpi-sub">
+                  Avg ₱{Number(summary.avgOrderValue ?? 0).toFixed(2)} per order
+                </div>
+              </div>
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">In Progress</span>
+                  <span className="sf-kpi-icon peach"><Activity size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">
+                  {loading ? '—' : (summary.processingCount ?? 0) + (summary.deliveringCount ?? 0)}
+                </div>
+                <div className="sf-kpi-sub">
+                  {summary.processingCount ?? 0} processing · {summary.deliveringCount ?? 0} delivering
+                </div>
+              </div>
+              <div className="sf-kpi-card">
+                <div className="sf-kpi-top">
+                  <span className="sf-kpi-label">Delivered</span>
+                  <span className="sf-kpi-icon pink"><CheckCircle2 size={18} /></span>
+                </div>
+                <div className="sf-kpi-value">{loading ? '—' : summary.deliveredCount ?? 0}</div>
+                <div className="sf-kpi-sub">Completed orders</div>
+              </div>
+            </section>
+
+            <section className="sf-panel">
+              <div className="sf-panel-head">
+                <h2>Orders &amp; Fulfillment</h2>
+                <p>Update order delivery status in D1</p>
+              </div>
+              <div className="sf-table-wrap">
+                <table className="sf-table">
+                  <thead>
+                    <tr>
+                      <th>Order</th>
+                      <th>Buyer</th>
+                      <th>Shop</th>
+                      <th>Total</th>
+                      <th>Payment</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {orders.map((o) => (
+                      <tr key={o.id}>
+                        <td>
+                          <div className="sf-table-primary">#{o.id}</div>
+                          <span style={{ fontSize: 11, color: 'var(--dt-muted)' }}>
+                            {o.itemCount} items · {new Date(o.createdAt).toLocaleDateString()}
+                          </span>
+                        </td>
+                        <td>{o.buyerName || o.buyerEmail || 'Buyer'}</td>
+                        <td>{o.sellerName}</td>
+                        <td><strong>₱{Number(o.totalAmount).toFixed(2)}</strong></td>
+                        <td>{o.paymentMethod || '—'}</td>
+                        <td>
+                          <select
+                            className="sf-select"
+                            value={o.status}
+                            disabled={actionBusy}
+                            onChange={(e) => handleOrderStatusChange(o.id, e.target.value)}
+                          >
+                            <option value="processing">Processing</option>
+                            <option value="beingDelivered">Being Delivered</option>
+                            <option value="delivered">Delivered</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                    {orders.length === 0 && !loading && (
+                      <tr><td colSpan={6} className="sf-empty">No orders placed yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        );
+      })()}
+
+      {/* 5. SELLER APPLICATIONS TAB */}
+      {activeTab === 'applications' && (() => {
+        const applications = (appsData?.applications || []).filter(
+          (a) =>
+            !q ||
+            a.shopName.toLowerCase().includes(q) ||
+            a.ownerName.toLowerCase().includes(q) ||
+            a.email.toLowerCase().includes(q)
+        );
+        return (
+          <section className="sf-panel">
+            <div className="sf-panel-head">
+              <h2>Seller Applications</h2>
+              <p>Approving an application creates the shop in `goodies_shops` and activates seller access</p>
+            </div>
+            <div className="sf-table-wrap">
+              <table className="sf-table">
+                <thead>
+                  <tr>
+                    <th>Shop &amp; Owner</th>
+                    <th>Contact</th>
+                    <th>Category</th>
+                    <th>Payout</th>
+                    <th>Status</th>
+                    <th>Decision</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {applications.map((app) => (
+                    <tr key={app.id}>
+                      <td>
+                        <div className="sf-table-primary">{app.shopName}</div>
+                        <span style={{ fontSize: 11.5, color: 'var(--dt-muted)' }}>
+                          {app.ownerName} · {app.businessType}
+                        </span>
+                      </td>
+                      <td>
+                        <div>{app.email || '—'}</div>
+                        <span style={{ fontSize: 11, color: 'var(--dt-muted)' }}>{app.phone}</span>
+                      </td>
+                      <td>{app.category}</td>
+                      <td>{app.payoutMethod}</td>
+                      <td>
+                        <span
+                          className={`sf-stock-pill ${
+                            app.status === 'approved'
+                              ? 'in'
+                              : app.status === 'rejected'
+                                ? 'out'
+                                : 'pending'
+                          }`}
+                        >
+                          {app.status}
+                        </span>
+                      </td>
+                      <td>
+                        {app.status === 'pending' ? (
+                          <div className="sf-btn-group">
+                            <button
+                              type="button"
+                              className="sf-action-btn approve"
+                              disabled={actionBusy}
+                              onClick={() => handleApplicationDecision(app.id, 'approved')}
+                            >
+                              <CheckCircle2 size={14} />
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              className="sf-action-btn reject"
+                              disabled={actionBusy}
+                              onClick={() => handleApplicationDecision(app.id, 'rejected')}
+                            >
+                              <XCircle size={14} />
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: 11.5, color: 'var(--dt-muted)' }}>
+                            {app.approvedShopId ? `Shop: ${app.approvedShopId}` : 'Reviewed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {applications.length === 0 && !loading && (
+                    <tr><td colSpan={6} className="sf-empty">No seller applications yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
+    </DashboardShell>
+  );
+}

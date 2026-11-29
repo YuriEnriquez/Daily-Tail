@@ -157,5 +157,83 @@ class GoodiesApi {
     return Map<String, dynamic>.from(decoded['message'] as Map);
   }
 
+  Future<void> submitOrder({
+    required String orderId,
+    required String sellerName,
+    required String shopId,
+    required double subtotal,
+    required double shippingFee,
+    required double discount,
+    required double totalAmount,
+    required String paymentMethod,
+    required String deliveryAddress,
+    required String buyerName,
+    required String trackingNumber,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    final uri = Uri.parse('$_root/api/goodies/orders');
+    await _client
+        .post(
+          uri,
+          headers: {
+            'Authorization': 'Bearer ${await user.getIdToken()}',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'orderId': orderId,
+            'sellerName': sellerName,
+            'shopId': shopId,
+            'subtotal': subtotal,
+            'shippingFee': shippingFee,
+            'discount': discount,
+            'totalAmount': totalAmount,
+            'paymentMethod': paymentMethod,
+            'deliveryAddress': deliveryAddress,
+            'buyerName': buyerName,
+            'trackingNumber': trackingNumber,
+            'items': items,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+  }
+
+  Future<void> submitSellerApplication({
+    required String applicationId,
+    required String shopName,
+    required String ownerName,
+    required String phone,
+    required String email,
+    required String address,
+    required String category,
+    required String businessType,
+    required String payoutMethod,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (user != null) {
+      headers['Authorization'] = 'Bearer ${await user.getIdToken()}';
+    }
+    final uri = Uri.parse('$_root/api/goodies/seller-applications');
+    await _client
+        .post(
+          uri,
+          headers: headers,
+          body: jsonEncode({
+            'applicationId': applicationId,
+            'shopName': shopName,
+            'ownerName': ownerName,
+            'phone': phone,
+            'email': email,
+            'address': address,
+            'category': category,
+            'businessType': businessType,
+            'payoutMethod': payoutMethod,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+  }
+
   void close() => _client.close();
 }

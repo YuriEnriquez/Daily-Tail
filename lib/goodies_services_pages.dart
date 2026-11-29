@@ -2635,10 +2635,10 @@ class _GoodiesStartSellingPage extends StatefulWidget {
 class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
   final _formKey = GlobalKey<FormState>();
   final _shopNameCtrl = TextEditingController();
-  final _ownerCtrl = TextEditingController(text: 'Yuri Enriquez');
-  final _phoneCtrl = TextEditingController(text: '0997 760 1917');
-  final _emailCtrl = TextEditingController(text: 'yuri@dailytail.ph');
-  final _addressCtrl = TextEditingController(text: 'Imus City, Cavite');
+  final _ownerCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _addressCtrl = TextEditingController();
 
   String _category = 'Dog Food & Treats';
   String _businessType = 'Individual / Hobbyist Seller';
@@ -2676,6 +2676,7 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
       return;
     }
 
+    final refNo = 'DT-SELLER-${math.Random().nextInt(89999) + 10000}';
     setState(() {
       globalSellerApplicationData = {
         'shopName': _shopNameCtrl.text.trim(),
@@ -2685,10 +2686,30 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
         'businessType': _businessType,
         'payoutMethod': _payoutMethod,
         'status': 'Under Review',
-        'refNo': 'DT-SELLER-${math.Random().nextInt(89999) + 10000}',
+        'refNo': refNo,
         'date': DateTime.now(),
       };
     });
+
+    unawaited(() async {
+      final api = GoodiesApi();
+      try {
+        await api.submitSellerApplication(
+          applicationId: refNo,
+          shopName: _shopNameCtrl.text.trim(),
+          ownerName: _ownerCtrl.text.trim(),
+          phone: _phoneCtrl.text.trim(),
+          email: _emailCtrl.text.trim(),
+          address: _addressCtrl.text.trim(),
+          category: _category,
+          businessType: _businessType,
+          payoutMethod: _payoutMethod,
+        );
+      } catch (_) {
+      } finally {
+        api.close();
+      }
+    }());
 
     showDialog<void>(
       context: context,
