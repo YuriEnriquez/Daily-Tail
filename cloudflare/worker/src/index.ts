@@ -32,6 +32,8 @@ const allowedOrigins = new Set([
   "http://localhost:5173",
   "https://daily-tail-5c9ff.web.app",
   "https://daily-tail-5c9ff.firebaseapp.com",
+  "https://daily-tail-portal.daily-tail-profile-api.workers.dev",
+  "https://daily-tail-portal.pages.dev",
 ]);
 
 function isAllowedOrigin(origin: string | null): origin is string {
