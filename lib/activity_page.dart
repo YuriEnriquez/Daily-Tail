@@ -33,6 +33,7 @@ class _ActivityPageState extends State<ActivityPage>
   int _secondsWalked = 0;
   int _accumulatedSeconds = 0;
   DateTime? _walkSegmentStart;
+  DateTime? _walkStartedAt;
   Timer? _walkTimer;
   double _distanceWalkedKm = 0.0;
   double? _lastGpsAccuracyMeters;
@@ -173,6 +174,7 @@ class _ActivityPageState extends State<ActivityPage>
 
   Future<void> _startWalk() async {
     if (_secondsWalked == 0) {
+      _walkStartedAt = DateTime.now();
       _routePoints.clear();
       _distanceWalkedKm = 0.0;
       _accumulatedSeconds = 0;
@@ -279,12 +281,15 @@ class _ActivityPageState extends State<ActivityPage>
     final mins = (_secondsWalked / 60).ceil();
     final dist = _distanceWalkedKm.toStringAsFixed(2);
     final pet = appState.active;
+    final finishedAt = DateTime.now();
+    final route = List<LatLng>.of(_routePoints);
+    final startedAt = _walkStartedAt ?? finishedAt.subtract(Duration(seconds: _secondsWalked));
     final calories = pet.weightKg == null
         ? null
         : (pet.weightKg! * _distanceWalkedKm * 0.75).round();
 
     // Add activity event
-    final now = DateTime.now();
+    final now = finishedAt;
     final newEvent = CalEvent(
       now,
       'GPS walk · ${mins > 0 ? mins : 1} min · $dist km · ${calories == null ? 'weight needed' : '$calories kcal'}',
@@ -294,6 +299,28 @@ class _ActivityPageState extends State<ActivityPage>
       custom: true,
     );
     appState.addEvent(newEvent);
+    final savedRoute = route.length <= 120
+        ? route
+        : List<LatLng>.generate(
+            120,
+            (i) => route[(i * (route.length - 1) / 119).round()],
+          );
+    appState.walkHistory.insert(0, {
+      'id': 'walk-${finishedAt.microsecondsSinceEpoch}',
+      'pet': pet.name,
+      'startedAt': startedAt.toIso8601String(),
+      'finishedAt': finishedAt.toIso8601String(),
+      'durationSeconds': _secondsWalked,
+      'distanceKm': _distanceWalkedKm,
+      'calories': calories,
+      'route': savedRoute
+          .map((point) => {'lat': point.latitude, 'lng': point.longitude})
+          .toList(),
+    });
+    if (appState.walkHistory.length > 20) {
+      appState.walkHistory.removeRange(20, appState.walkHistory.length);
+    }
+    unawaited(appState.persistAccountData());
 
     if (_walkTracker.isSupported) {
       _walkTracker.finish();
@@ -304,6 +331,7 @@ class _ActivityPageState extends State<ActivityPage>
       _secondsWalked = 0;
       _accumulatedSeconds = 0;
       _distanceWalkedKm = 0.0;
+      _walkStartedAt = null;
       _currentSpeedKmh = 0.0;
       _lastGpsAccuracyMeters = null;
     });
@@ -834,6 +862,10 @@ class _ActivityPageState extends State<ActivityPage>
 
         const SizedBox(height: 20),
 
+        _buildPastWalks(isDark),
+
+        const SizedBox(height: 20),
+
         // Quick log chips
         Container(
           padding: const EdgeInsets.all(18),
@@ -888,6 +920,43 @@ class _ActivityPageState extends State<ActivityPage>
         ),
       ],
     );
+  }
+
+  Widget _buildPastWalks(bool isDark) {
+    final walks = appState.walkHistory;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1F2937) : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: isDark ? const Color(0xFF374151) : AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Past walks', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: isDark ? Colors.white : AppColors.ink)),
+          const SizedBox(height: 8),
+          if (walks.isEmpty)
+            const Text('Completed GPS walks will appear here.', style: TextStyle(color: AppColors.muted))
+          else
+            for (final walk in walks.take(10))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(child: Icon(Icons.directions_walk_rounded)),
+                title: Text('${walk['pet'] ?? 'Pet'} · ${(walk['distanceKm'] as num? ?? 0).toStringAsFixed(2)} km', style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text('${_pastWalkDate(walk['finishedAt'])} · ${_formatTimer((walk['durationSeconds'] as num? ?? 0).toInt())}'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => _PastWalkDetailsPage(walk: walk))),
+              ),
+        ],
+      ),
+    );
+  }
+
+  String _pastWalkDate(Object? value) {
+    final date = value is String ? DateTime.tryParse(value) : null;
+    if (date == null) return 'Past walk';
+    return '${date.month}/${date.day}/${date.year}';
   }
 
   Widget _metricTile(
@@ -2031,6 +2100,58 @@ class _ActivityPlaceCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PastWalkDetailsPage extends StatelessWidget {
+  final Map<String, dynamic> walk;
+  const _PastWalkDetailsPage({required this.walk});
+
+  @override
+  Widget build(BuildContext context) {
+    final route = (walk['route'] as List? ?? []).whereType<Map>().map((point) => LatLng(
+      (point['lat'] as num).toDouble(),
+      (point['lng'] as num).toDouble(),
+    )).toList();
+    final duration = (walk['durationSeconds'] as num? ?? 0).toInt();
+    final distance = (walk['distanceKm'] as num? ?? 0).toDouble();
+    final finishedAt = DateTime.tryParse(walk['finishedAt']?.toString() ?? '');
+    return Scaffold(
+      appBar: AppBar(title: const Text('Walk summary')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            height: 320,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(20)),
+            child: route.length >= 2
+                ? _WalkRouteMap(points: route)
+                : const Center(child: Text('No GPS route was recorded for this walk.')),
+          ),
+          const SizedBox(height: 16),
+          Text('${walk['pet'] ?? 'Pet'}’s walk', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 10),
+          _WalkSummaryRow(label: 'Date', value: finishedAt == null ? 'Unknown' : '${finishedAt.month}/${finishedAt.day}/${finishedAt.year}'),
+          _WalkSummaryRow(label: 'Duration', value: '${duration ~/ 60} min ${duration % 60} sec'),
+          _WalkSummaryRow(label: 'Distance', value: '${distance.toStringAsFixed(2)} km'),
+          if (walk['calories'] is num) _WalkSummaryRow(label: 'Estimated calories', value: '${(walk['calories'] as num).toInt()} kcal'),
+          _WalkSummaryRow(label: 'GPS points', value: '${route.length}'),
+        ],
+      ),
+    );
+  }
+}
+
+class _WalkSummaryRow extends StatelessWidget {
+  final String label;
+  final String value;
+  const _WalkSummaryRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 7),
+    child: Row(children: [Expanded(child: Text(label, style: const TextStyle(color: AppColors.muted))), Text(value, style: const TextStyle(fontWeight: FontWeight.w700))]),
+  );
 }
 
 class _WalkRouteMap extends StatefulWidget {

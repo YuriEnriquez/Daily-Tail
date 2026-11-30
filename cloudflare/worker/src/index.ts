@@ -3,6 +3,8 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 interface Env {
   DB: D1Database;
   FIREBASE_PROJECT_ID: string;
+  XENDIT_SECRET_KEY?: string;
+  XENDIT_WEBHOOK_TOKEN?: string;
 }
 
 interface FirebaseClaims extends JWTPayload {
@@ -311,6 +313,34 @@ interface GoodiesProductRow {
   sort_order: number;
 }
 
+interface GoodiesProductImageRow {
+  product_id: string;
+  image_index: number;
+  mime_type: string;
+  image_data: string;
+}
+
+async function getGoodiesProductImages(
+  env: Env,
+  productIds: string[],
+): Promise<Map<string, string[]>> {
+  const byProduct = new Map<string, string[]>();
+  if (productIds.length === 0) return byProduct;
+  const placeholders = productIds.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(
+    `SELECT product_id, image_index, mime_type, image_data
+     FROM goodies_product_images
+     WHERE product_id IN (${placeholders})
+     ORDER BY product_id, image_index`,
+  ).bind(...productIds).all<GoodiesProductImageRow>();
+  for (const row of results) {
+    const images = byProduct.get(row.product_id) ?? [];
+    images.push(`data:${row.mime_type};base64,${row.image_data}`);
+    byProduct.set(row.product_id, images);
+  }
+  return byProduct;
+}
+
 interface GoodiesReviewRow {
   review_id: string;
   product_id: string;
@@ -381,6 +411,10 @@ async function listGoodiesProducts(env: Env, origin: string | null): Promise<Res
     reviewsByProduct.set(row.product_id, list);
   }
 
+  const imagesByProduct = await getGoodiesProductImages(
+    env,
+    productResult.results.map((row) => row.product_id),
+  );
   const products = productResult.results.map((row) => {
     const reviews = reviewsByProduct.get(row.product_id) ?? [];
     const avgRating = reviews.length === 0
@@ -395,6 +429,7 @@ async function listGoodiesProducts(env: Env, origin: string | null): Promise<Res
       details: row.details,
       packageSize: row.package_size,
       imageAsset: row.image_asset,
+      images: imagesByProduct.get(row.product_id) ?? [],
       price: row.price,
       originalPrice: row.original_price,
       inStock: row.in_stock === 1,
@@ -982,6 +1017,10 @@ async function listSellerProducts(
     sort_order: number;
   }>();
 
+  const imagesByProduct = await getGoodiesProductImages(
+    env,
+    results.map((product) => product.product_id),
+  );
   return json({
     shopId: ctx.shopId,
     shopName: ctx.shopName,
@@ -993,6 +1032,7 @@ async function listSellerProducts(
       details: p.details,
       packageSize: p.package_size,
       imageAsset: p.image_asset,
+      images: imagesByProduct.get(p.product_id) ?? [],
       price: p.price,
       originalPrice: p.original_price,
       inStock: p.in_stock === 1,
@@ -1025,6 +1065,29 @@ async function saveSellerProduct(
   const stockQty = Math.max(0, Math.round(Number(body.stockQty ?? 25)));
   const inStock = body.inStock === false || stockQty === 0 ? 0 : 1;
   const badge = String(body.badge ?? "").trim().slice(0, 40) || null;
+  let submittedImages: Array<{ mimeType: string; data: string }> | null = null;
+  if (Object.prototype.hasOwnProperty.call(body, "images")) {
+    if (!Array.isArray(body.images) || body.images.length > 5) {
+      return json({ error: "A product can have up to 5 photos." }, 400, origin);
+    }
+    submittedImages = [];
+    for (const value of body.images) {
+      if (typeof value !== "string") {
+        return json({ error: "Each product photo must be a valid image." }, 400, origin);
+      }
+      const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]*={0,2})$/.exec(value);
+      if (!match || match[2].length === 0) {
+        return json({ error: "Product photos must be JPG, PNG, WEBP, or GIF." }, 400, origin);
+      }
+      const base64 = match[2];
+      const byteLength = Math.floor((base64.length * 3) / 4) -
+        (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+      if (byteLength > 200 * 1024) {
+        return json({ error: "Each product photo must be 200 KB or smaller." }, 400, origin);
+      }
+      submittedImages.push({ mimeType: match[1], data: base64 });
+    }
+  }
 
   if (!name || price <= 0) {
     return json({ error: "Product name and price (> 0) are required." }, 400, origin);
@@ -1060,6 +1123,20 @@ async function saveSellerProduct(
       imageAsset, price, originalPrice, inStock, stockQty,
       badge, ctx.shopName, ctx.shopLocation,
     ).run();
+  }
+
+  if (submittedImages !== null) {
+    const statements = [
+      env.DB.prepare(
+        "DELETE FROM goodies_product_images WHERE product_id = ?",
+      ).bind(productId),
+      ...submittedImages.map((image, index) => env.DB.prepare(
+        `INSERT INTO goodies_product_images
+         (product_id, image_index, mime_type, image_data)
+         VALUES (?, ?, ?, ?)`,
+      ).bind(productId, index, image.mimeType, image.data)),
+    ];
+    await env.DB.batch(statements);
   }
 
   return json({ id: productId, saved: true }, existingId ? 200 : 201, origin);
@@ -1119,7 +1196,7 @@ async function getSellerSales(
 
   const [ordersResult, itemsResult] = await Promise.all([
     env.DB.prepare(
-      `SELECT order_id, buyer_email, buyer_name, status, total_amount,
+      `SELECT order_id, buyer_email, buyer_name, status, payment_status, total_amount,
               payment_method, delivery_address, tracking_number, created_at
        FROM goodies_orders
        WHERE shop_id = ?
@@ -1129,6 +1206,7 @@ async function getSellerSales(
       buyer_email: string;
       buyer_name: string;
       status: string;
+      payment_status: string;
       total_amount: number;
       payment_method: string;
       delivery_address: string;
@@ -1147,6 +1225,7 @@ async function getSellerSales(
     buyerEmail: o.buyer_email,
     buyerName: o.buyer_name,
     status: o.status,
+    paymentStatus: o.payment_status,
     totalAmount: o.total_amount,
     paymentMethod: o.payment_method,
     deliveryAddress: o.delivery_address,
@@ -1161,8 +1240,8 @@ async function getSellerSales(
       totalRevenue: Number(totalRevenue.toFixed(2)),
       totalOrders: orders.length,
       processingCount: orders.filter((o) => o.status === "processing").length,
-      deliveringCount: orders.filter((o) => o.status === "beingDelivered").length,
-      deliveredCount: orders.filter((o) => o.status === "delivered").length,
+      deliveringCount: orders.filter((o) => ["ready_for_delivery", "out_for_delivery"].includes(o.status)).length,
+      deliveredCount: orders.filter((o) => o.status === "successful_delivery").length,
     },
     orders,
   }, 200, origin);
@@ -1180,15 +1259,21 @@ async function updateSellerOrderStatus(
   const body = await request.json() as Record<string, unknown>;
   const orderId = String(body.orderId ?? "").trim();
   const status = String(body.status ?? "").trim();
-  if (!orderId || !["processing", "beingDelivered", "delivered"].includes(status)) {
+  const nextByCurrent: Record<string, string> = {
+    processing: "confirmed",
+    confirmed: "packed",
+    packed: "shipped",
+  };
+  if (!orderId || !Object.values(nextByCurrent).includes(status)) {
     return json({ error: "Valid orderId and status are required." }, 400, origin);
   }
 
-  await env.DB.prepare(
+  const changed = await env.DB.prepare(
     `UPDATE goodies_orders SET status = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE order_id = ? AND shop_id = ?`,
-  ).bind(status, orderId, ctx.shopId).run();
-
+     WHERE order_id = ? AND shop_id = ? AND status = ?
+       AND (payment_method = 'Cash on Delivery' OR payment_status = 'paid')`,
+  ).bind(status, orderId, ctx.shopId, Object.keys(nextByCurrent).find((s) => nextByCurrent[s] === status) ?? "").run();
+  if (!changed.meta.changes) return json({ error: "Order must be paid before the seller can confirm it, or it may already have advanced." }, 409, origin);
   return json({ orderId, status }, 200, origin);
 }
 
@@ -1254,7 +1339,12 @@ async function listSellerMessages(
     });
   }
 
-  return json({ threads: Array.from(threadMap.values()) }, 200, origin);
+  const threads = Array.from(threadMap.values()).sort((a, b) => {
+    const newestA = a.messages[a.messages.length - 1]?.createdAt ?? "";
+    const newestB = b.messages[b.messages.length - 1]?.createdAt ?? "";
+    return newestB.localeCompare(newestA);
+  });
+  return json({ threads }, 200, origin);
 }
 
 async function replySellerMessage(
@@ -1323,21 +1413,24 @@ async function createGoodiesOrder(
   const paymentMethod = String(payload.paymentMethod ?? "").trim();
   const deliveryAddress = String(payload.deliveryAddress ?? "").trim();
   const buyerName = String(payload.buyerName ?? claims.name ?? "").trim();
+  const buyerPhone = String(payload.buyerPhone ?? "").trim().slice(0, 40);
+  const deliveryInstructions = String(payload.deliveryInstructions ?? "").trim().slice(0, 1000);
   const trackingNumber = String(payload.trackingNumber ?? "").trim();
   const items = Array.isArray(payload.items) ? payload.items : [];
 
   await env.DB.prepare(
     `INSERT INTO goodies_orders (
-       order_id, firebase_uid, buyer_email, buyer_name, shop_id, seller_name,
+       order_id, firebase_uid, buyer_email, buyer_name, buyer_phone, shop_id, seller_name,
        status, subtotal, shipping_fee, discount, total_amount, payment_method,
-       delivery_address, tracking_number
-     ) VALUES (?, ?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?)
+       delivery_address, delivery_instructions, tracking_number
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(order_id) DO NOTHING`,
   ).bind(
     orderId,
     claims.sub!,
     (claims.email ?? "").trim(),
     buyerName,
+    buyerPhone,
     shopId,
     sellerName,
     subtotal,
@@ -1346,6 +1439,7 @@ async function createGoodiesOrder(
     totalAmount,
     paymentMethod,
     deliveryAddress,
+    deliveryInstructions,
     trackingNumber,
   ).run();
 
@@ -1475,6 +1569,69 @@ async function getAdminUsers(
   }, 200, origin);
 }
 
+async function getAdminDeliveryDrivers(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) return json({ error: "Admin access is required." }, 403, origin);
+  const result = await env.DB.prepare(
+    `SELECT d.firebase_uid AS uid,
+            COALESCE(NULLIF(d.display_name, ''), NULLIF(p.display_name, ''), 'Delivery driver') AS displayName,
+            d.email AS email,
+            COALESCE(NULLIF(d.photo_data, ''), NULLIF(d.photo_url, ''), NULLIF(p.photo_url, ''), NULLIF(p.photo_data, ''), '') AS photoUrl,
+            d.status AS status
+     FROM delivery_drivers d
+     LEFT JOIN user_profiles p ON p.firebase_uid = d.firebase_uid
+     WHERE d.status = 'active'
+     ORDER BY displayName COLLATE NOCASE, d.email COLLATE NOCASE`,
+  ).all<{ uid: string; displayName: string; email: string; photoUrl: string; status: string }>();
+  return json({ drivers: result.results }, 200, origin);
+}
+
+async function registerAdminDeliveryDriver(
+  request: Request,
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) return json({ error: "Admin access is required." }, 403, origin);
+  const body = await request.json() as Record<string, unknown>;
+  const uid = String(body.uid ?? "").trim().slice(0, 128);
+  const email = String(body.email ?? "").trim().toLowerCase().slice(0, 254);
+  const displayName = String(body.displayName ?? "").trim().slice(0, 100);
+  const photoUrl = String(body.photoUrl ?? "").trim().slice(0, 2000);
+  const photoData = String(body.photoData ?? "").trim();
+  if (!uid || !email.includes("@") || !displayName) {
+    return json({ error: "Firebase UID, driver name, and a valid email are required." }, 400, origin);
+  }
+  if (photoUrl && !photoUrl.startsWith("https://")) {
+    return json({ error: "Driver photo URL must use HTTPS." }, 400, origin);
+  }
+  if (photoData && (photoData.length > 700_000 || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoData))) {
+    return json({ error: "Upload a JPEG, PNG, or WebP driver photo smaller than 500 KB." }, 400, origin);
+  }
+  if (photoData && photoUrl) return json({ error: "Choose either a photo URL or an uploaded photo, not both." }, 400, origin);
+  await env.DB.prepare(
+    `INSERT INTO delivery_drivers(firebase_uid,email,display_name,photo_url,photo_data,status,updated_at)
+     VALUES(?,?,?,?,?, 'active', CURRENT_TIMESTAMP)
+     ON CONFLICT(firebase_uid) DO UPDATE SET email=excluded.email,display_name=excluded.display_name,
+       photo_url=excluded.photo_url,photo_data=excluded.photo_data,status='active',updated_at=CURRENT_TIMESTAMP`,
+  ).bind(uid, email, displayName, photoUrl, photoData).run();
+  return json({ uid, email, displayName, status: "active" }, 201, origin);
+}
+
+async function requireActiveDeliveryDriver(
+  env: Env,
+  claims: FirebaseClaims,
+  origin: string | null,
+): Promise<Response | null> {
+  const driver = await env.DB.prepare(
+    `SELECT firebase_uid FROM delivery_drivers WHERE firebase_uid = ? AND status = 'active'`,
+  ).bind(claims.sub!).first<{ firebase_uid: string }>();
+  return driver ? null : json({ error: "This Firebase account is not registered as an active delivery driver." }, 403, origin);
+}
+
 async function getAdminSellers(
   env: Env,
   claims: FirebaseClaims,
@@ -1587,7 +1744,7 @@ async function getAdminSales(
   }
   const [ordersResult, itemsResult] = await Promise.all([
     env.DB.prepare(
-      `SELECT order_id, buyer_email, buyer_name, shop_id, seller_name, status,
+      `SELECT order_id, buyer_email, buyer_name, shop_id, seller_name, status, payment_status,
               subtotal, shipping_fee, discount, total_amount, payment_method,
               delivery_address, tracking_number, created_at
        FROM goodies_orders
@@ -1600,6 +1757,7 @@ async function getAdminSales(
       shop_id: string;
       seller_name: string;
       status: string;
+      payment_status: string;
       subtotal: number;
       shipping_fee: number;
       discount: number;
@@ -1622,6 +1780,7 @@ async function getAdminSales(
     shopId: o.shop_id,
     sellerName: o.seller_name,
     status: o.status,
+    paymentStatus: o.payment_status,
     totalAmount: o.total_amount,
     paymentMethod: o.payment_method,
     deliveryAddress: o.delivery_address,
@@ -1637,8 +1796,8 @@ async function getAdminSales(
       totalOrders: orders.length,
       avgOrderValue: orders.length > 0 ? Number((totalRevenue / orders.length).toFixed(2)) : 0,
       processingCount: orders.filter((o) => o.status === "processing").length,
-      deliveringCount: orders.filter((o) => o.status === "beingDelivered").length,
-      deliveredCount: orders.filter((o) => o.status === "delivered").length,
+      deliveringCount: orders.filter((o) => ["ready_for_delivery", "out_for_delivery"].includes(o.status)).length,
+      deliveredCount: orders.filter((o) => o.status === "successful_delivery").length,
     },
     orders,
   }, 200, origin);
@@ -1656,12 +1815,139 @@ async function updateOrderStatus(
   const body = await request.json() as Record<string, unknown>;
   const orderId = String(body.orderId ?? "").trim();
   const status = String(body.status ?? "").trim();
-  if (!orderId || !["processing", "beingDelivered", "delivered"].includes(status)) {
+  if (!orderId || !["ready_for_delivery"].includes(status)) {
     return json({ error: "Valid orderId and status are required." }, 400, origin);
   }
   await env.DB.prepare(
-    `UPDATE goodies_orders SET status = ?, updated_at = ? WHERE order_id = ?`,
+    `UPDATE goodies_orders SET status = ?, updated_at = ? WHERE order_id = ? AND status = 'shipped'`,
   ).bind(status, new Date().toISOString(), orderId).run();
+  return json({ orderId, status }, 200, origin);
+}
+
+async function cancelBuyerOrder(request: Request, env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  if (!orderId) return json({ error: "Order id is required." }, 400, origin);
+  const result = await env.DB.prepare(
+    `UPDATE goodies_orders SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+     WHERE order_id = ? AND firebase_uid = ? AND status IN ('processing','confirmed','packed')`,
+  ).bind(orderId, claims.sub!).run();
+  if (!result.meta.changes) return json({ error: "This order can no longer be cancelled." }, 409, origin);
+  return json({ orderId, status: "cancelled" }, 200, origin);
+}
+
+async function createXenditSession(request: Request, env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  if (!env.XENDIT_SECRET_KEY) return json({ error: "Xendit sandbox is not configured on the server." }, 503, origin);
+  if (!env.XENDIT_SECRET_KEY.startsWith("xnd_development_")) return json({ error: "Only an Xendit test-mode secret key is accepted here." }, 503, origin);
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  if (!orderId) return json({ error: "Order id is required." }, 400, origin);
+  const order = await env.DB.prepare(
+    `SELECT order_id, total_amount, buyer_email, buyer_name FROM goodies_orders WHERE order_id = ? AND firebase_uid = ? AND payment_status = 'pending'`,
+  ).bind(orderId, claims.sub!).first<{ order_id: string; total_amount: number; buyer_email: string; buyer_name: string }>();
+  if (!order) return json({ error: "Pending order was not found." }, 404, origin);
+  const amount = Math.round(Number(order.total_amount) * 100) / 100;
+  if (!(amount > 0)) return json({ error: "Order amount must be greater than zero." }, 400, origin);
+  const requestBody = {
+    reference_id: order.order_id,
+    session_type: "PAY",
+    allow_save_payment_method: "DISABLED",
+    mode: "PAYMENT_LINK",
+    amount,
+    currency: "PHP",
+    country: "PH",
+    capture_method: "AUTOMATIC",
+    description: `Daily Tail order ${order.order_id}`,
+    customer: {
+      type: "INDIVIDUAL",
+      reference_id: `buyer${claims.sub!.replace(/[^a-zA-Z0-9]/g, "").slice(0, 35)}`,
+      email: order.buyer_email,
+      individual_detail: { given_names: (order.buyer_name || "Daily Tail customer").replace(/[^a-zA-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "Daily Tail customer" },
+    },
+    success_return_url: "https://daily-tail-profile-api.daily-tail-profile-api.workers.dev/payment-return?status=success",
+    cancel_return_url: "https://daily-tail-profile-api.daily-tail-profile-api.workers.dev/payment-return?status=cancelled",
+    items: [{ reference_id: order.order_id, type: "PHYSICAL_PRODUCT", name: `Daily Tail order ${order.order_id}`, net_unit_amount: amount, quantity: 1 }],
+  };
+  const response = await fetch("https://api.xendit.co/sessions", {
+    method: "POST",
+    headers: { Authorization: `Basic ${btoa(`${env.XENDIT_SECRET_KEY}:`)}`, "Content-Type": "application/json" },
+    body: JSON.stringify(requestBody),
+  });
+  const session = await response.json() as Record<string, unknown>;
+  if (!response.ok) return json({ error: "Xendit could not start checkout.", details: session }, 502, origin);
+  const checkoutUrl = String(session.payment_link_url ?? "");
+  if (!checkoutUrl.startsWith("https://")) return json({ error: "Xendit returned no secure checkout URL." }, 502, origin);
+  await env.DB.prepare(`UPDATE goodies_orders SET xendit_session_id = ?, xendit_checkout_url = ?, payment_method = 'Xendit Sandbox', updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND firebase_uid = ?`)
+    .bind(String(session.payment_session_id ?? ""), checkoutUrl, orderId, claims.sub!).run();
+  return json({ orderId, checkoutUrl, sessionId: session.payment_session_id }, 200, origin);
+}
+
+async function handleXenditWebhook(request: Request, env: Env): Promise<Response> {
+  if (!env.XENDIT_WEBHOOK_TOKEN || request.headers.get("x-callback-token") !== env.XENDIT_WEBHOOK_TOKEN) return json({ error: "Invalid webhook token." }, 401, null);
+  const event = await request.json() as Record<string, any>;
+  const data = event.data && typeof event.data === "object" ? event.data : event;
+  const orderId = String(data.reference_id ?? "");
+  const status = String(data.status ?? "").toUpperCase();
+  if (!orderId) return json({ error: "Missing order reference." }, 400, null);
+  if (["COMPLETED", "SUCCEEDED", "PAID"].includes(status)) {
+    await env.DB.prepare(`UPDATE goodies_orders SET payment_status = 'paid', updated_at = CURRENT_TIMESTAMP WHERE order_id = ?`).bind(orderId).run();
+  } else if (["FAILED", "EXPIRED", "CANCELED", "CANCELLED"].includes(status)) {
+    await env.DB.prepare(`UPDATE goodies_orders SET payment_status = 'failed', updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND payment_status = 'pending'`).bind(orderId).run();
+  }
+  return json({ received: true }, 200, null);
+}
+
+async function assignDeliveryDriver(request: Request, env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  if (!(await isAdminUser(env, claims.sub!))) return json({ error: "Admin access is required." }, 403, origin);
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  const driverUid = String(body.driverUid ?? "").trim();
+  const driverName = String(body.driverName ?? "Delivery rider").trim().slice(0, 100);
+  if (!orderId || !driverUid) return json({ error: "Order and rider account are required." }, 400, origin);
+  const activeDriver = await env.DB.prepare(`SELECT firebase_uid FROM delivery_drivers WHERE firebase_uid = ? AND status = 'active'`).bind(driverUid).first();
+  if (!activeDriver) return json({ error: "Choose an active account from the delivery driver roster." }, 400, origin);
+  const result = await env.DB.prepare(`UPDATE goodies_orders SET status = 'ready_for_delivery', delivery_driver_uid = ?, delivery_driver_name = ?, updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND status = 'shipped'`)
+    .bind(driverUid, driverName, orderId).run();
+  if (!result.meta.changes) return json({ error: "Only shipped orders can be assigned." }, 409, origin);
+  return json({ orderId, status: "ready_for_delivery", driverUid }, 200, origin);
+}
+
+async function getDriverDeliveries(env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  const rows = await env.DB.prepare(`SELECT order_id AS id, buyer_name AS buyerName, buyer_phone AS buyerPhone, delivery_address AS address, delivery_instructions AS instructions, payment_method AS paymentMethod, status, delivery_driver_name AS driverName, delivery_cancel_reason AS cancelReason, delivery_proof_url AS proof, created_at AS createdAt FROM goodies_orders WHERE delivery_driver_uid = ? ORDER BY created_at DESC LIMIT 300`).bind(claims.sub!).all<Record<string, any>>();
+  const ids = rows.results.map((r) => r.id);
+  const itemRows = ids.length ? await env.DB.prepare(`SELECT order_id AS orderId, product_id AS sku, product_name AS name, quantity FROM goodies_order_items WHERE order_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<Record<string, any>>() : { results: [] as Record<string, any>[] };
+  const items = new Map<string, any[]>();
+  for (const item of itemRows.results) items.set(item.orderId, [...(items.get(item.orderId) ?? []), item]);
+  return json({ deliveries: rows.results.map((r) => ({ ...r, items: items.get(r.id) ?? [] })) }, 200, origin);
+}
+
+async function startDriverShift(env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  const result = await env.DB.prepare(`UPDATE goodies_orders SET status = 'out_for_delivery', updated_at = CURRENT_TIMESTAMP WHERE delivery_driver_uid = ? AND status = 'ready_for_delivery'`).bind(claims.sub!).run();
+  return json({ started: true, ordersUpdated: result.meta.changes }, 200, origin);
+}
+
+async function startAssignedDelivery(request: Request, env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  if (!orderId) return json({ error: "Order id is required." }, 400, origin);
+  const result = await env.DB.prepare(`UPDATE goodies_orders SET status = 'out_for_delivery', updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND delivery_driver_uid = ? AND status = 'ready_for_delivery'`).bind(orderId, claims.sub!).run();
+  if (!result.meta.changes) return json({ error: "This order is not ready or assigned to this rider." }, 409, origin);
+  return json({ orderId, status: "out_for_delivery" }, 200, origin);
+}
+
+async function finishDriverDelivery(request: Request, env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
+  const body = await request.json() as Record<string, unknown>;
+  const orderId = String(body.orderId ?? "").trim();
+  const success = body.success === true;
+  const reason = String(body.reason ?? "").trim().slice(0, 300);
+  const proof = String(body.proofData ?? "");
+  if (!orderId || (!success && !reason)) return json({ error: "A delivery outcome and failure reason are required." }, 400, origin);
+  if (success && !proof.startsWith("data:image/")) return json({ error: "A delivery photo is required to confirm success." }, 400, origin);
+  if (proof.length > 850_000) return json({ error: "Delivery proof must be smaller than 600 KB." }, 413, origin);
+  const status = success ? "successful_delivery" : "unsuccessful_delivery";
+  const result = await env.DB.prepare(`UPDATE goodies_orders SET status = ?, delivery_cancel_reason = ?, delivery_proof_url = ?, updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND delivery_driver_uid = ? AND status = 'out_for_delivery'`)
+    .bind(status, success ? null : reason, success && proof ? proof : null, orderId, claims.sub!).run();
+  if (!result.meta.changes) return json({ error: "This delivery is not currently assigned to you." }, 409, origin);
   return json({ orderId, status }, 200, origin);
 }
 
@@ -1903,6 +2189,9 @@ async function syncUserData(request: Request, env: Env, claims: FirebaseClaims, 
   const pets = data.pets.slice(0, 100);
   const reminders = data.reminders.slice(0, 1000);
   const events = data.events.slice(0, 1000);
+  const hasAddresses = Array.isArray(data.addresses);
+  const addresses = hasAddresses ? data.addresses.slice(0, 50) : [];
+  const legacyOrders = Array.isArray(data.orders) ? data.orders.slice(0, 40) : [];
   const statements: D1PreparedStatement[] = [];
   for (const p of pets) statements.push(env.DB.prepare(`
     INSERT INTO user_pets(firebase_uid,pet_id,name,type,breed,birthday,age_years,profile_photo,cover_photo,bio,avatar,weight_kg)
@@ -1944,38 +2233,99 @@ async function syncUserData(request: Request, env: Env, claims: FirebaseClaims, 
     ? env.DB.prepare("DELETE FROM user_calendar_events WHERE firebase_uid = ?").bind(uid)
     : env.DB.prepare(`DELETE FROM user_calendar_events WHERE firebase_uid = ? AND event_id NOT IN (${events.map(() => "?").join(",")})`)
       .bind(uid, ...events.map((e: any) => String(e.id))));
+  for (const [index, address] of addresses.entries()) {
+    statements.push(env.DB.prepare(`
+      INSERT INTO user_saved_addresses(firebase_uid,address_id,recipient_name,phone_number,street_address,city,postal_code,delivery_notes,label,is_default)
+      VALUES(?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(firebase_uid,address_id) DO UPDATE SET
+        recipient_name=excluded.recipient_name,phone_number=excluded.phone_number,
+        street_address=excluded.street_address,city=excluded.city,postal_code=excluded.postal_code,
+        delivery_notes=excluded.delivery_notes,label=excluded.label,is_default=excluded.is_default,
+        updated_at=CURRENT_TIMESTAMP
+    `).bind(uid, String(address.id ?? `address-${index}`), String(address.recipientName ?? "").slice(0, 100),
+      String(address.phoneNumber ?? "").slice(0, 30), String(address.streetAddress ?? "").slice(0, 300),
+      String(address.city ?? "").slice(0, 120), String(address.postalCode ?? "").slice(0, 20),
+      String(address.deliveryNotes ?? "").slice(0, 500), String(address.label ?? "Home").slice(0, 40),
+      address.isDefault === true ? 1 : 0));
+  }
+  for (const raw of legacyOrders) {
+    if (!raw || typeof raw !== "object") continue;
+    const order = raw as Record<string, any>;
+    const orderId = String(order.id ?? "").trim();
+    if (!orderId) continue;
+    const allowed = new Set(["processing", "confirmed", "packed", "shipped", "ready_for_delivery", "out_for_delivery", "successful_delivery", "unsuccessful_delivery", "cancelled"]);
+    const status = allowed.has(String(order.status)) ? String(order.status) : "processing";
+    const shopId = String(order.shopId ?? "daily-tail-haven").slice(0, 120);
+    statements.push(env.DB.prepare(`INSERT INTO goodies_orders(order_id,firebase_uid,buyer_email,buyer_name,buyer_phone,shop_id,seller_name,status,subtotal,shipping_fee,discount,total_amount,payment_method,delivery_address,delivery_instructions,tracking_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(order_id) DO NOTHING`)
+      .bind(orderId, uid, String(claims.email ?? ""), String(order.buyerName ?? ""), String(order.buyerPhone ?? ""), shopId, String(order.sellerName ?? "Goodies seller"), status, Number(order.subtotal ?? 0), Number(order.shippingFee ?? 0), Number(order.discount ?? 0), Number(order.totalAmount ?? 0), String(order.paymentMethod ?? ""), String(order.deliveryAddress ?? ""), String(order.deliveryInstructions ?? ""), String(order.trackingNumber ?? ""), String(order.createdAt ?? new Date().toISOString())));
+    const items = Array.isArray(order.items) ? order.items.slice(0, 20) : [];
+    for (const [index, rawItem] of items.entries()) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const item = rawItem as Record<string, any>;
+      statements.push(env.DB.prepare(`INSERT INTO goodies_order_items(item_id,order_id,product_id,shop_id,product_name,package_size,price,quantity) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(item_id) DO NOTHING`)
+        .bind(`${orderId}_item_${index + 1}`, orderId, String(item.productId ?? ""), String(item.shopId ?? shopId), String(item.name ?? ""), String(item.packageSize ?? ""), Number(item.price ?? 0), Math.max(1, Number(item.quantity ?? 1))));
+    }
+  }
+  if (hasAddresses) statements.push(addresses.length === 0
+    ? env.DB.prepare("DELETE FROM user_saved_addresses WHERE firebase_uid = ?").bind(uid)
+    : env.DB.prepare(`DELETE FROM user_saved_addresses WHERE firebase_uid = ? AND address_id NOT IN (${addresses.map(() => "?").join(",")})`)
+      .bind(uid, ...addresses.map((a: any, i: number) => String(a.id ?? `address-${i}`))));
   const prefs = data.settings ?? {};
   statements.push(env.DB.prepare(`
-    INSERT INTO user_reminder_preferences(firebase_uid,appointments,activities,birthdays,trusted_vet_name,trusted_vet_phone,default_reminder_mode,default_alert_volume,default_alert_sound)
-    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(firebase_uid) DO UPDATE SET
+    INSERT INTO user_reminder_preferences(firebase_uid,appointments,activities,birthdays,trusted_vet_name,trusted_vet_phone,default_reminder_mode,default_alert_volume,default_alert_sound,seller_message_notifications)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(firebase_uid) DO UPDATE SET
       appointments=excluded.appointments, activities=excluded.activities, birthdays=excluded.birthdays,
       trusted_vet_name=excluded.trusted_vet_name,trusted_vet_phone=excluded.trusted_vet_phone,
       default_reminder_mode=excluded.default_reminder_mode,default_alert_volume=excluded.default_alert_volume,
       default_alert_sound=excluded.default_alert_sound,
+      seller_message_notifications=excluded.seller_message_notifications,
       updated_at=CURRENT_TIMESTAMP
   `).bind(uid, prefs.appointments === false ? 0 : 1, prefs.activities === false ? 0 : 1, prefs.birthdays === false ? 0 : 1,
     String(prefs.trustedVetName ?? ""), String(prefs.trustedVetPhone ?? ""),
     prefs.defaultReminderMode === "notification" ? "notification" : "alarm",
     ["quiet", "normal", "loud"].includes(String(prefs.defaultAlertVolume)) ? String(prefs.defaultAlertVolume) : "normal",
-    typeof prefs.defaultAlertSound === "string" ? prefs.defaultAlertSound.slice(0, 100) : "default"));
+    typeof prefs.defaultAlertSound === "string" ? prefs.defaultAlertSound.slice(0, 100) : "default",
+    prefs.sellerMessageNotifications === false ? 0 : 1));
   await env.DB.batch(statements);
   return json({ ok: true }, 200, origin);
 }
 
 async function loadUserData(env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
   const uid = claims.sub!;
-  const [pets, reminders, events, settings] = await Promise.all([
+  const [pets, reminders, events, settings, addresses, orders] = await Promise.all([
     env.DB.prepare("SELECT pet_id AS id,name,type,breed,birthday,age_years AS ageYears,profile_photo AS photo,cover_photo AS cover,bio,avatar,weight_kg AS weightKg FROM user_pets WHERE firebase_uid = ? ORDER BY rowid").bind(uid).all(),
     env.DB.prepare("SELECT reminder_id AS id,kind,title,pet_name AS pet,due_at AS due,repeat_days AS repeatDays,repeat_minutes AS repeatMinutes,reminder_mode AS reminderMode,sound_name AS soundName,volume_level AS volumeLevel,alarm,notes,last_done AS lastDone FROM user_reminders WHERE firebase_uid = ? ORDER BY due_at").bind(uid).all(),
     env.DB.prepare("SELECT event_id AS id,event_date AS date,title,kind,event_time AS time,pet_name AS pet FROM user_calendar_events WHERE firebase_uid = ? ORDER BY event_date").bind(uid).all(),
-    env.DB.prepare("SELECT appointments,activities,birthdays,trusted_vet_name AS trustedVetName,trusted_vet_phone AS trustedVetPhone,default_reminder_mode AS defaultReminderMode,default_alert_volume AS defaultAlertVolume,default_alert_sound AS defaultAlertSound FROM user_reminder_preferences WHERE firebase_uid = ?").bind(uid).first(),
+    env.DB.prepare("SELECT appointments,activities,birthdays,trusted_vet_name AS trustedVetName,trusted_vet_phone AS trustedVetPhone,default_reminder_mode AS defaultReminderMode,default_alert_volume AS defaultAlertVolume,default_alert_sound AS defaultAlertSound,seller_message_notifications AS sellerMessageNotifications FROM user_reminder_preferences WHERE firebase_uid = ?").bind(uid).first(),
+    env.DB.prepare("SELECT address_id AS id,recipient_name AS recipientName,phone_number AS phoneNumber,street_address AS streetAddress,city,postal_code AS postalCode,delivery_notes AS deliveryNotes,label,is_default AS isDefault FROM user_saved_addresses WHERE firebase_uid = ? ORDER BY is_default DESC, created_at ASC").bind(uid).all(),
+    env.DB.prepare("SELECT order_id AS id,buyer_name AS buyerName,buyer_email AS buyerEmail,buyer_phone AS buyerPhone,shop_id AS shopId,seller_name AS sellerName,status,subtotal,shipping_fee AS shippingFee,discount,total_amount AS totalAmount,payment_method AS paymentMethod,payment_status AS paymentStatus,delivery_address AS deliveryAddress,delivery_instructions AS deliveryInstructions,tracking_number AS trackingNumber,delivery_driver_uid AS deliveryDriverUid,delivery_driver_name AS deliveryDriverName,delivery_cancel_reason AS deliveryCancelReason,delivery_proof_url AS deliveryProofUrl,created_at AS createdAt FROM goodies_orders WHERE firebase_uid = ? ORDER BY created_at DESC LIMIT 300").bind(uid).all(),
   ]);
-  return json({ pets: pets.results, reminders: reminders.results, events: events.results, settings }, 200, origin);
+  const orderRows = orders.results as Array<Record<string, any>>;
+  const orderItems = orderRows.length
+    ? await env.DB.prepare(`SELECT order_id AS orderId,product_id AS productId,shop_id AS shopId,product_name AS name,package_size AS packageSize,price,quantity FROM goodies_order_items WHERE order_id IN (${orderRows.map(() => "?").join(",")})`).bind(...orderRows.map((o) => o.id)).all()
+    : { results: [] as Array<Record<string, any>> };
+  const itemsByOrder = new Map<string, Array<Record<string, any>>>();
+  for (const item of orderItems.results as Array<Record<string, any>>) {
+    const list = itemsByOrder.get(String(item.orderId)) ?? [];
+    list.push(item);
+    itemsByOrder.set(String(item.orderId), list);
+  }
+  return json({ pets: pets.results, reminders: reminders.results, events: events.results,
+    settings: settings ? { ...settings, sellerMessageNotifications: (settings as any).sellerMessageNotifications === 1 } : null,
+    addresses: addresses.results.map((a: any) => ({ ...a, isDefault: a.isDefault === 1 })),
+    orders: orderRows.map((o) => ({ ...o, items: itemsByOrder.get(String(o.id)) ?? [] })) }, 200, origin);
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/payment-return" && request.method === "GET") {
+      return new Response("<!doctype html><html><meta name='viewport' content='width=device-width,initial-scale=1'><title>Daily Tail payment</title><body style='font:16px system-ui;max-width:520px;margin:15vh auto;padding:24px;color:#263544'><h1>Payment submitted</h1><p>Return to Daily Tail and refresh My Orders to see the latest payment and delivery status.</p></body></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+    if (url.pathname === "/api/goodies/payments/xendit-webhook" && request.method === "POST") {
+      try { return await handleXenditWebhook(request, env); }
+      catch { return json({ error: "Invalid payment webhook." }, 400, null); }
+    }
     const origin = request.headers.get("Origin");
 
     if (request.method === "OPTIONS") return corsPreflight(origin);
@@ -2076,6 +2426,43 @@ export default {
         return json({ error: "Could not save order." }, 500, origin);
       }
     }
+    if (url.pathname === "/api/goodies/orders/cancel" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        return await cancelBuyerOrder(request, env, claims, origin);
+      } catch (_) {
+        return json({ error: "Could not cancel order." }, 500, origin);
+      }
+    }
+    if (url.pathname === "/api/goodies/payments/session" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try { return await createXenditSession(request, env, claims, origin); }
+      catch { return json({ error: "Could not start Xendit checkout." }, 500, origin); }
+    }
+    if (url.pathname === "/api/goodies/seller-applications/status" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        const result = await env.DB.prepare(
+          `SELECT application_id, shop_name, owner_name, category, payout_method, status, approved_shop_id
+           FROM seller_applications WHERE firebase_uid = ? ORDER BY created_at DESC LIMIT 1`,
+        ).bind(claims.sub).first<Record<string, unknown>>();
+        if (!result) return json({ application: null }, 200, origin);
+        return json({ application: {
+          applicationId: result.application_id,
+          shopName: result.shop_name,
+          ownerName: result.owner_name,
+          category: result.category,
+          payoutMethod: result.payout_method,
+          status: result.status,
+          approvedShopId: result.approved_shop_id,
+        } }, 200, origin);
+      } catch {
+        return json({ error: "Could not load seller application status." }, 500, origin);
+      }
+    }
     if (url.pathname === "/api/goodies/seller-applications" && request.method === "POST") {
       const claims = await authenticate(request, env);
       try {
@@ -2137,6 +2524,60 @@ export default {
       } catch (_) {
         return json({ error: "Could not update order status." }, 500, origin);
       }
+    }
+    if (url.pathname === "/api/portal/admin/orders/assign-driver" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try { return await assignDeliveryDriver(request, env, claims, origin); }
+      catch { return json({ error: "Could not assign delivery rider." }, 500, origin); }
+    }
+    if (url.pathname === "/api/portal/admin/delivery-drivers" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try { return await getAdminDeliveryDrivers(env, claims, origin); }
+      catch { return json({ error: "Could not load delivery drivers. Apply the latest database migration first." }, 500, origin); }
+    }
+    if (url.pathname === "/api/portal/admin/delivery-drivers" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try { return await registerAdminDeliveryDriver(request, env, claims, origin); }
+      catch { return json({ error: "Could not register delivery driver." }, 500, origin); }
+    }
+    if (url.pathname === "/api/delivery/assigned" && request.method === "GET") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        const denial = await requireActiveDeliveryDriver(env, claims, origin);
+        return denial ?? await getDriverDeliveries(env, claims, origin);
+      }
+      catch { return json({ error: "Could not load assigned deliveries." }, 500, origin); }
+    }
+    if (url.pathname === "/api/delivery/start-shift" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        const denial = await requireActiveDeliveryDriver(env, claims, origin);
+        return denial ?? await startDriverShift(env, claims, origin);
+      }
+      catch { return json({ error: "Could not start shift." }, 500, origin); }
+    }
+    if (url.pathname === "/api/delivery/start" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        const denial = await requireActiveDeliveryDriver(env, claims, origin);
+        return denial ?? await startAssignedDelivery(request, env, claims, origin);
+      }
+      catch { return json({ error: "Could not start this delivery." }, 500, origin); }
+    }
+    if (url.pathname === "/api/delivery/finish" && request.method === "POST") {
+      const claims = await authenticate(request, env);
+      if (!claims) return json({ error: "Sign in is required." }, 401, origin);
+      try {
+        const denial = await requireActiveDeliveryDriver(env, claims, origin);
+        return denial ?? await finishDriverDelivery(request, env, claims, origin);
+      }
+      catch { return json({ error: "Could not save delivery outcome." }, 500, origin); }
     }
     if (url.pathname === "/api/portal/admin/applications" && request.method === "GET") {
       const claims = await authenticate(request, env);

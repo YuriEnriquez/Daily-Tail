@@ -6,12 +6,19 @@ part of 'pet_shop_page.dart';
 
 enum GoodiesOrderStatus {
   processing,
-  beingDelivered,
-  delivered,
+  confirmed,
+  packed,
+  shipped,
+  readyForDelivery,
+  outForDelivery,
+  successfulDelivery,
+  unsuccessfulDelivery,
+  cancelled,
 }
 
 class GoodiesOrderItem {
   final String productId;
+  final String shopId;
   final String name;
   final String imageAsset;
   final double price;
@@ -21,6 +28,7 @@ class GoodiesOrderItem {
 
   GoodiesOrderItem({
     required this.productId,
+    this.shopId = 'daily-tail-haven',
     required this.name,
     required this.imageAsset,
     required this.price,
@@ -40,6 +48,7 @@ class GoodiesOrder {
   final double discount;
   final double totalAmount;
   final String paymentMethod;
+  final String paymentStatus;
   final DeliveryAddress address;
   final String courierName;
   final String trackingNumber;
@@ -56,6 +65,7 @@ class GoodiesOrder {
     required this.discount,
     required this.totalAmount,
     required this.paymentMethod,
+    this.paymentStatus = 'pending',
     required this.address,
     this.courierName = 'Daily Tail Express',
     this.trackingNumber = '',
@@ -63,14 +73,73 @@ class GoodiesOrder {
     this.trackingLogs = const [],
   });
 
+  factory GoodiesOrder.fromJson(Map<String, dynamic> json) {
+    final statusValue = (json['status'] as String? ?? 'processing')
+        .replaceAll('_', '');
+    final status = GoodiesOrderStatus.values.firstWhere(
+      (value) => value.name.toLowerCase() == statusValue.toLowerCase(),
+      orElse: () => switch (statusValue.toLowerCase()) {
+        'beingdelivered' || 'outfordelivery' => GoodiesOrderStatus.outForDelivery,
+        'delivered' || 'success' || 'successfuldelivery' => GoodiesOrderStatus.successfulDelivery,
+        _ => GoodiesOrderStatus.processing,
+      },
+    );
+    final rawItems = json['items'] as List? ?? const [];
+    return GoodiesOrder(
+      id: json['id'] as String? ?? '',
+      orderDate: DateTime.tryParse(json['createdAt'] as String? ?? '') ?? DateTime.now(),
+      status: status,
+      sellerName: json['sellerName'] as String? ?? '',
+      subtotal: (json['subtotal'] as num? ?? 0).toDouble(),
+      shippingFee: (json['shippingFee'] as num? ?? 0).toDouble(),
+      discount: (json['discount'] as num? ?? 0).toDouble(),
+      totalAmount: (json['totalAmount'] as num? ?? 0).toDouble(),
+      paymentMethod: json['paymentMethod'] as String? ?? '',
+      paymentStatus: json['paymentStatus'] as String? ?? 'pending',
+      address: DeliveryAddress(
+        recipientName: json['buyerName'] as String? ?? '',
+        phoneNumber: json['buyerPhone'] as String? ?? '',
+        streetAddress: json['deliveryAddress'] as String? ?? '',
+        city: '',
+        deliveryNotes: json['deliveryInstructions'] as String? ?? '',
+      ),
+      courierName: json['deliveryDriverName'] as String? ?? 'Daily Tail Express',
+      trackingNumber: json['trackingNumber'] as String? ?? '',
+      items: rawItems.whereType<Map>().map((item) => GoodiesOrderItem(
+        productId: item['productId'] as String? ?? '',
+        shopId: item['shopId'] as String? ?? json['shopId'] as String? ?? 'daily-tail-haven',
+        name: item['name'] as String? ?? '',
+        imageAsset: '',
+        price: (item['price'] as num? ?? 0).toDouble(),
+        quantity: (item['quantity'] as num? ?? 1).toInt(),
+        packageSize: item['packageSize'] as String? ?? '',
+        sellerName: json['sellerName'] as String? ?? '',
+      )).toList(),
+      trackingLogs: const [],
+    );
+  }
+
   String get statusText {
+    if (paymentMethod != 'Cash on Delivery' && paymentStatus != 'paid' && status == GoodiesOrderStatus.processing) return 'Awaiting payment';
     switch (status) {
       case GoodiesOrderStatus.processing:
         return 'Processing';
-      case GoodiesOrderStatus.beingDelivered:
-        return 'Being Delivered';
-      case GoodiesOrderStatus.delivered:
-        return 'Delivered';
+      case GoodiesOrderStatus.confirmed:
+        return 'Confirmed';
+      case GoodiesOrderStatus.packed:
+        return 'Packed';
+      case GoodiesOrderStatus.shipped:
+        return 'Shipped to Daily Tail warehouse';
+      case GoodiesOrderStatus.readyForDelivery:
+        return 'Ready for delivery';
+      case GoodiesOrderStatus.outForDelivery:
+        return 'Out for delivery';
+      case GoodiesOrderStatus.successfulDelivery:
+        return 'Successful delivery';
+      case GoodiesOrderStatus.unsuccessfulDelivery:
+        return 'Unsuccessful delivery';
+      case GoodiesOrderStatus.cancelled:
+        return 'Cancelled';
     }
   }
 
@@ -80,10 +149,17 @@ class GoodiesOrder {
     switch (status) {
       case GoodiesOrderStatus.processing:
         return AppColors.sand;
-      case GoodiesOrderStatus.beingDelivered:
+      case GoodiesOrderStatus.confirmed:
+      case GoodiesOrderStatus.packed:
+      case GoodiesOrderStatus.shipped:
+      case GoodiesOrderStatus.readyForDelivery:
+      case GoodiesOrderStatus.outForDelivery:
         return AppColors.blue;
-      case GoodiesOrderStatus.delivered:
-        return AppColors.peach;
+      case GoodiesOrderStatus.successfulDelivery:
+        return const Color(0xFFCDEED5);
+      case GoodiesOrderStatus.unsuccessfulDelivery:
+      case GoodiesOrderStatus.cancelled:
+        return const Color(0xFFF4D0D0);
     }
   }
 
@@ -91,10 +167,17 @@ class GoodiesOrder {
     switch (status) {
       case GoodiesOrderStatus.processing:
         return AppColors.bdayDot;
-      case GoodiesOrderStatus.beingDelivered:
+      case GoodiesOrderStatus.confirmed:
+      case GoodiesOrderStatus.packed:
+      case GoodiesOrderStatus.shipped:
+      case GoodiesOrderStatus.readyForDelivery:
+      case GoodiesOrderStatus.outForDelivery:
         return AppColors.goalDot;
-      case GoodiesOrderStatus.delivered:
-        return AppColors.actDot;
+      case GoodiesOrderStatus.successfulDelivery:
+        return const Color(0xFF32A852);
+      case GoodiesOrderStatus.unsuccessfulDelivery:
+      case GoodiesOrderStatus.cancelled:
+        return const Color(0xFFC44848);
     }
   }
 
@@ -102,10 +185,17 @@ class GoodiesOrder {
     switch (status) {
       case GoodiesOrderStatus.processing:
         return Icons.hourglass_top_rounded;
-      case GoodiesOrderStatus.beingDelivered:
+      case GoodiesOrderStatus.confirmed:
+      case GoodiesOrderStatus.packed:
+      case GoodiesOrderStatus.shipped:
+      case GoodiesOrderStatus.readyForDelivery:
+      case GoodiesOrderStatus.outForDelivery:
         return Icons.local_shipping_rounded;
-      case GoodiesOrderStatus.delivered:
+      case GoodiesOrderStatus.successfulDelivery:
         return Icons.check_circle_rounded;
+      case GoodiesOrderStatus.unsuccessfulDelivery:
+      case GoodiesOrderStatus.cancelled:
+        return Icons.cancel_rounded;
     }
   }
 }
@@ -180,7 +270,11 @@ Widget _buildGoodiesQuickActions(BuildContext context) {
   ];
   var actionColorIndex = 0;
   final activeOrders = globalGoodiesOrders
-      .where((o) => o.status != GoodiesOrderStatus.delivered)
+      .where((o) => !{
+        GoodiesOrderStatus.successfulDelivery,
+        GoodiesOrderStatus.unsuccessfulDelivery,
+        GoodiesOrderStatus.cancelled,
+      }.contains(o.status))
       .length;
 
   Widget buildItem({
@@ -328,8 +422,8 @@ Widget _buildGoodiesQuickActions(BuildContext context) {
                 icon: Icons.chat_bubble_rounded,
                 bgColor: AppColors.blueSoft,
                 iconColor: AppColors.ink,
-                badgeText: _globalShopMessages.isNotEmpty
-                    ? '${_globalShopMessages.length}'
+                badgeText: _globalShopUnread.values.fold<int>(0, (a, b) => a + b) > 0
+                    ? '${_globalShopUnread.values.fold<int>(0, (a, b) => a + b)}'
                     : null,
                 badgeColor: AppColors.ink,
                 onTap: () {
@@ -629,6 +723,49 @@ class _GoodiesShopMessage {
 }
 
 final List<_GoodiesShopMessage> _globalShopMessages = [];
+final Map<String, int> _globalShopUnread = {};
+
+class GoodiesSellerMessageMonitor {
+  static StreamSubscription<List<Map<String, dynamic>>>? _subscription;
+  static GoodiesApi? _api;
+  static final Map<String, String> _lastSeen = {};
+  static bool _receivedInitialSnapshot = false;
+
+  static void start() {
+    if (_subscription != null || FirebaseAuth.instance.currentUser == null) return;
+    final api = _api = GoodiesApi();
+    _subscription = api.watchInboxMessages().listen((threads) {
+      for (final row in threads) {
+        final shopId = row['shopId'] as String? ?? '';
+        final unread = (row['buyerUnreadCount'] as num?)?.toInt() ?? 0;
+        final stamp = row['createdAt'] as String? ?? '';
+        _globalShopUnread[shopId] = unread;
+        if (unread > 0 && row['lastMessageSender'] == 'shop') {
+          final previous = _lastSeen[shopId];
+          if (_receivedInitialSnapshot && previous != null && previous != stamp && appState.sellerMessageNotifications) {
+            final shop = _goodiesShops.firstWhere((item) => item.id == shopId, orElse: () => _GoodiesShop(id: shopId, name: 'Goodies seller', location: ''));
+            unawaited(ReminderNotifications.instance.showSellerMessage(shopId: shopId, shopName: shop.name, message: row['lastMessage'] as String? ?? 'New message'));
+          }
+          _lastSeen[shopId] = stamp;
+        } else if (unread == 0) {
+          _lastSeen.remove(shopId);
+          unawaited(ReminderNotifications.instance.clearSellerMessage(shopId));
+        }
+      }
+      _receivedInitialSnapshot = true;
+      appState.notifyListeners();
+    }, onError: (_) {});
+  }
+
+  static Future<void> stop() async {
+    await _subscription?.cancel();
+    _subscription = null;
+    _api?.close();
+    _api = null;
+    _lastSeen.clear();
+    _receivedInitialSnapshot = false;
+  }
+}
 
 class _GoodiesMessagesInboxPage extends StatefulWidget {
   const _GoodiesMessagesInboxPage();
@@ -641,15 +778,38 @@ class _GoodiesMessagesInboxPage extends StatefulWidget {
 class _GoodiesMessagesInboxPageState extends State<_GoodiesMessagesInboxPage> {
   final GoodiesApi _api = GoodiesApi();
   bool _loading = false;
+  StreamSubscription<List<Map<String, dynamic>>>? _messagesSubscription;
 
   @override
   void initState() {
     super.initState();
-    _loadMessages();
+    _messagesSubscription = _api.watchInboxMessages().listen((threads) {
+      if (!mounted) return;
+      for (final row in threads) {
+        final shopId = row['shopId'] as String? ?? '';
+        final unread = (row['buyerUnreadCount'] as num?)?.toInt() ?? 0;
+        _globalShopUnread[shopId] = unread;
+      }
+      setState(() {
+        _globalShopMessages
+          ..removeWhere((message) => message.senderRole == 'inbox-preview')
+          ..addAll(threads.map((row) => _GoodiesShopMessage(
+                id: 'preview_${row['shopId']}',
+                shopId: row['shopId'] as String? ?? '',
+                senderRole: 'inbox-preview',
+                text: row['lastMessage'] as String? ?? '',
+                createdAt: DateTime.tryParse(row['createdAt'] as String? ?? '') ??
+                    DateTime.now(),
+              )));
+      });
+    }, onError: (_) {
+      if (mounted) setState(() => _loading = false);
+    });
   }
 
   @override
   void dispose() {
+    _messagesSubscription?.cancel();
     _api.close();
     super.dispose();
   }
@@ -677,7 +837,11 @@ class _GoodiesMessagesInboxPageState extends State<_GoodiesMessagesInboxPage> {
     for (final msg in _globalShopMessages) {
       grouped.putIfAbsent(msg.shopId, () => []).add(msg);
     }
-    final shopIds = grouped.keys.toList();
+    for (final messages in grouped.values) {
+      messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    }
+    final shopIds = grouped.keys.toList()
+      ..sort((a, b) => grouped[b]!.last.createdAt.compareTo(grouped[a]!.last.createdAt));
 
     return Scaffold(
       backgroundColor: AppColors.sandSoft,
@@ -764,6 +928,7 @@ class _GoodiesMessagesInboxPageState extends State<_GoodiesMessagesInboxPage> {
                       final shopId = shopIds[index];
                       final msgs = grouped[shopId]!;
                       final lastMsg = msgs.last;
+                      final unread = _globalShopUnread[shopId] ?? 0;
                       final shop = _goodiesShops.firstWhere(
                         (s) => s.id == shopId,
                         orElse: () => _GoodiesShop(
@@ -791,10 +956,18 @@ class _GoodiesMessagesInboxPageState extends State<_GoodiesMessagesInboxPage> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        trailing: Text(
-                          '${lastMsg.createdAt.hour.toString().padLeft(2, '0')}:${lastMsg.createdAt.minute.toString().padLeft(2, '0')}',
-                          style: const TextStyle(
-                              fontSize: 11, color: AppColors.muted),
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('${lastMsg.createdAt.hour.toString().padLeft(2, '0')}:${lastMsg.createdAt.minute.toString().padLeft(2, '0')}',
+                              style: const TextStyle(fontSize: 11, color: AppColors.muted)),
+                            if (unread > 0) ...[
+                              const SizedBox(height: 4),
+                              CircleAvatar(radius: 9, backgroundColor: AppColors.actDot,
+                                child: Text('$unread', style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.w800))),
+                            ],
+                          ],
                         ),
                         onTap: () async {
                           await Navigator.push(
@@ -829,32 +1002,36 @@ class _GoodiesShopChatPage extends StatefulWidget {
 class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
   final GoodiesApi _api = GoodiesApi();
   final TextEditingController _controller = TextEditingController();
+  final ScrollController _chatScrollController = ScrollController();
   bool _sending = false;
+  StreamSubscription<List<Map<String, dynamic>>>? _messagesSubscription;
 
   @override
   void initState() {
     super.initState();
-    _syncFromDb();
+    unawaited(_api.markBuyerConversationRead(widget.shop.id));
+    _messagesSubscription = _api.watchMessagesForShop(widget.shop.id).listen((rows) {
+      if (!mounted) return;
+      final fresh = rows.map(_GoodiesShopMessage.fromJson).toList();
+      setState(() {
+        _globalShopMessages.removeWhere((m) =>
+            m.shopId == widget.shop.id);
+        _globalShopMessages.addAll(fresh);
+        _globalShopMessages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollChatToLatest());
+    }, onError: (_) {
+      if (mounted) showToast(context, 'Could not load this conversation.');
+    });
   }
 
   @override
   void dispose() {
+    _messagesSubscription?.cancel();
     _controller.dispose();
+    _chatScrollController.dispose();
     _api.close();
     super.dispose();
-  }
-
-  Future<void> _syncFromDb() async {
-    try {
-      final rows = await _api.loadMessages();
-      if (mounted) {
-        setState(() {
-          _globalShopMessages
-            ..clear()
-            ..addAll(rows.map(_GoodiesShopMessage.fromJson));
-        });
-      }
-    } catch (_) {}
   }
 
   Future<void> _send() async {
@@ -870,32 +1047,33 @@ class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
       if (!mounted) return;
       _controller.clear();
       setState(() {
-        _globalShopMessages.add(_GoodiesShopMessage.fromJson(saved));
+        if (!_globalShopMessages.any((m) => m.id == saved['id'])) {
+          _globalShopMessages.add(_GoodiesShopMessage.fromJson(saved));
+        }
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollChatToLatest());
     } catch (e) {
       if (!mounted) return;
-      final localMsg = _GoodiesShopMessage(
-        id: 'local_${DateTime.now().millisecondsSinceEpoch}',
-        shopId: widget.shop.id,
-        senderRole: 'buyer',
-        text: text,
-        productId: widget.initialProduct?.id,
-        createdAt: DateTime.now(),
-      );
-      _controller.clear();
-      setState(() {
-        _globalShopMessages.add(localMsg);
-      });
-      showToast(context, 'Sent in-app (sign in to sync messages to cloud).');
+      showToast(context, 'Message was not sent. Sign in and check your connection.');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
   }
 
+  void _scrollChatToLatest() {
+    if (!_chatScrollController.hasClients) return;
+    _chatScrollController.animateTo(
+      _chatScrollController.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final messages = _globalShopMessages
-        .where((m) => m.shopId == widget.shop.id)
+        .where((m) =>
+            m.shopId == widget.shop.id && m.senderRole != 'inbox-preview')
         .toList();
 
     return Scaffold(
@@ -929,11 +1107,13 @@ class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: Image.asset(
-                      widget.initialProduct!.imageAsset,
+                    child: SizedBox(
                       width: 38,
                       height: 38,
-                      fit: BoxFit.cover,
+                      child: _productPhoto(
+                        widget.initialProduct!,
+                        fit: BoxFit.cover,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -962,12 +1142,23 @@ class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
                     ),
                   )
                 : ListView.builder(
+                    controller: _chatScrollController,
                     padding: const EdgeInsets.all(14),
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
                       final isBuyer = msg.senderRole == 'buyer';
-                      return Align(
+                      return TweenAnimationBuilder<double>(
+                        key: ValueKey(msg.id),
+                        tween: Tween(begin: 0.94, end: 1),
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOut,
+                        builder: (context, scale, child) => Transform.scale(
+                          scale: scale,
+                          alignment: isBuyer ? Alignment.centerRight : Alignment.centerLeft,
+                          child: child,
+                        ),
+                        child: Align(
                         alignment: isBuyer
                             ? Alignment.centerRight
                             : Alignment.centerLeft,
@@ -991,6 +1182,7 @@ class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
                             ),
                           ),
                         ),
+                        ),
                       );
                     },
                   ),
@@ -1008,6 +1200,8 @@ class _GoodiesShopChatPageState extends State<_GoodiesShopChatPage> {
                   Expanded(
                     child: TextField(
                       controller: _controller,
+                      minLines: 1,
+                      maxLines: 4,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
                       decoration: InputDecoration(
@@ -1195,11 +1389,7 @@ class _GoodiesShopPage extends StatelessWidget {
                         child: ClipRRect(
                           borderRadius: const BorderRadius.vertical(
                               top: Radius.circular(15)),
-                          child: Image.asset(
-                            product.imageAsset,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                          ),
+                          child: _productPhoto(product, fit: BoxFit.cover),
                         ),
                       ),
                       Padding(
@@ -1251,6 +1441,9 @@ class _GoodiesOrdersPage extends StatefulWidget {
 class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  final GoodiesApi _api = GoodiesApi();
+  final Set<String> _cancelling = {};
+  bool _refreshingOrders = false;
 
   @override
   void initState() {
@@ -1261,22 +1454,57 @@ class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
   @override
   void dispose() {
     _tabController.dispose();
+    _api.close();
     super.dispose();
+  }
+
+  Future<void> _continuePayment(GoodiesOrder order) async {
+    try {
+      final url = await _api.createXenditSession(order.id);
+      final opened = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!opened && mounted) throw StateError('Could not open Xendit checkout.');
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString().replaceFirst('Bad state: ', ''))));
+    }
+  }
+
+  Future<void> _refreshOrders() async {
+    setState(() => _refreshingOrders = true);
+    try {
+      final data = await UserDataApi().load();
+      final fresh = (data['orders'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(GoodiesOrder.fromJson)
+          .toList();
+      if (mounted) setState(() { globalGoodiesOrders..clear()..addAll(fresh); });
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Bad state: ', ''))),
+      );
+    } finally {
+      if (mounted) setState(() => _refreshingOrders = false);
+    }
   }
 
   List<GoodiesOrder> _getFilteredOrders(int tabIndex) {
     switch (tabIndex) {
       case 1:
         return globalGoodiesOrders
-            .where((o) => o.status == GoodiesOrderStatus.processing)
+            .where((o) => {
+              GoodiesOrderStatus.processing,
+              GoodiesOrderStatus.confirmed,
+              GoodiesOrderStatus.packed,
+              GoodiesOrderStatus.shipped,
+              GoodiesOrderStatus.readyForDelivery,
+            }.contains(o.status))
             .toList();
       case 2:
         return globalGoodiesOrders
-            .where((o) => o.status == GoodiesOrderStatus.beingDelivered)
+            .where((o) => o.status == GoodiesOrderStatus.outForDelivery)
             .toList();
       case 3:
         return globalGoodiesOrders
-            .where((o) => o.status == GoodiesOrderStatus.delivered)
+            .where((o) => o.status == GoodiesOrderStatus.successfulDelivery)
             .toList();
       default:
         return globalGoodiesOrders;
@@ -1397,6 +1625,20 @@ class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
         ),
       ),
     );
+  }
+
+  Future<void> _cancelOrder(GoodiesOrder order) async {
+    setState(() => _cancelling.add(order.id));
+    try {
+      await _api.cancelOrder(order.id);
+      if (!mounted) return;
+      setState(() => order.status = GoodiesOrderStatus.cancelled);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order cancelled.')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString().replaceFirst('Bad state: ', ''))));
+    } finally {
+      if (mounted) setState(() => _cancelling.remove(order.id));
+    }
   }
 
   Widget _buildOrderCard(GoodiesOrder order) {
@@ -1532,7 +1774,11 @@ class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Paid via ${order.paymentMethod}',
+                order.paymentMethod == 'Cash on Delivery'
+                    ? 'Pay cash when the parcel arrives'
+                    : order.paymentStatus == 'paid'
+                        ? 'Paid via ${order.paymentMethod}'
+                        : 'Payment is pending via ${order.paymentMethod}',
                 style: const TextStyle(fontSize: 11, color: AppColors.muted),
               ),
               Row(
@@ -1572,6 +1818,30 @@ class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
               ),
             ),
           ),
+          if (order.paymentMethod != 'Cash on Delivery' &&
+              order.paymentStatus != 'paid' &&
+              order.status == GoodiesOrderStatus.processing) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => _continuePayment(order),
+                icon: const Icon(Icons.payment),
+                label: const Text('Continue payment'),
+              ),
+            ),
+          ],
+          if ({GoodiesOrderStatus.processing, GoodiesOrderStatus.confirmed, GoodiesOrderStatus.packed}.contains(order.status)) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                onPressed: _cancelling.contains(order.id) ? null : () => _cancelOrder(order),
+                icon: _cancelling.contains(order.id) ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.cancel_outlined),
+                label: const Text('Cancel order'),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1582,6 +1852,15 @@ class _GoodiesOrdersPageState extends State<_GoodiesOrdersPage>
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Orders'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh order status',
+            onPressed: _refreshingOrders ? null : _refreshOrders,
+            icon: _refreshingOrders
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh),
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           labelColor: AppColors.ink,
@@ -2386,6 +2665,7 @@ class _GoodiesSavedAddressesPageState
   void _selectAddress(DeliveryAddress addr, int idx) {
     setState(() {
       selectedDeliveryAddressIndex = idx;
+      defaultDeliveryAddressIndex = idx;
       activeDeliveryAddress.recipientName = addr.recipientName;
       activeDeliveryAddress.phoneNumber = addr.phoneNumber;
       activeDeliveryAddress.streetAddress = addr.streetAddress;
@@ -2394,6 +2674,7 @@ class _GoodiesSavedAddressesPageState
       activeDeliveryAddress.deliveryNotes = addr.deliveryNotes;
       activeDeliveryAddress.label = 'Address';
     });
+    unawaited(appState.persistAccountData());
     widget.onSelected?.call();
     showToast(context, 'Delivery destination set to ${addr.recipientName}');
     if (widget.isPicker) {
@@ -2638,7 +2919,13 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
   final _ownerCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
-  final _addressCtrl = TextEditingController();
+  final _barangayCtrl = TextEditingController();
+  final _streetCtrl = TextEditingController();
+  final _houseCtrl = TextEditingController();
+
+  String? _province;
+  String? _city;
+  bool _loadingApplication = true;
 
   String _category = 'Dog Food & Treats';
   String _businessType = 'Individual / Hobbyist Seller';
@@ -2646,13 +2933,74 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
   bool _agreedToTerms = true;
 
   @override
+  void initState() {
+    super.initState();
+    _emailCtrl.text = FirebaseAuth.instance.currentUser?.email ?? '';
+    unawaited(_loadApplicationStatus());
+  }
+
+  Future<void> _loadApplicationStatus() async {
+    final api = GoodiesApi();
+    try {
+      final application = await api.sellerApplicationStatus();
+      if (application != null && mounted) {
+        setState(() {
+          globalSellerApplicationData = {
+            'shopName': application['shopName'] ?? '',
+            'owner': application['ownerName'] ?? '',
+            'category': application['category'] ?? '',
+            'payoutMethod': application['payoutMethod'] ?? '',
+            'refNo': application['applicationId'] ?? '',
+            'status': application['status'] ?? 'pending',
+            'approvedShopId': application['approvedShopId'],
+          };
+        });
+      }
+    } catch (_) {
+      // Keep the application form usable when the status endpoint is offline.
+    } finally {
+      api.close();
+      if (mounted) setState(() => _loadingApplication = false);
+    }
+  }
+
+  @override
   void dispose() {
     _shopNameCtrl.dispose();
     _ownerCtrl.dispose();
     _phoneCtrl.dispose();
     _emailCtrl.dispose();
-    _addressCtrl.dispose();
+    _barangayCtrl.dispose();
+    _streetCtrl.dispose();
+    _houseCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _chooseBusinessLocation() async {
+    final province = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => ListView(children: [
+        const ListTile(title: Text('Select province')),
+        ...philippineLocalities.keys.map((name) => ListTile(
+              title: Text(name),
+              onTap: () => Navigator.pop(context, name),
+            )),
+      ]),
+    );
+    if (province == null || !mounted) return;
+    final city = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => ListView(children: [
+        ListTile(title: Text('Select city / municipality in $province')),
+        ...(philippineLocalities[province] ?? const <String>[]).map((name) => ListTile(
+              title: Text(name),
+              onTap: () => Navigator.pop(context, name),
+            )),
+      ]),
+    );
+    if (city != null && mounted) setState(() { _province = province; _city = city; });
   }
 
   Widget _buildSummaryRow(String label, String value) {
@@ -2671,8 +3019,18 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
   }
 
   void _submitApplication() {
-    if (_shopNameCtrl.text.trim().isEmpty) {
-      showToast(context, 'Please enter your Shop Name');
+    if (_shopNameCtrl.text.trim().isEmpty ||
+        _ownerCtrl.text.trim().isEmpty ||
+        _phoneCtrl.text.trim().isEmpty ||
+        _city == null ||
+        _barangayCtrl.text.trim().isEmpty ||
+        _streetCtrl.text.trim().isEmpty ||
+        _houseCtrl.text.trim().isEmpty) {
+      showToast(context, 'Complete the shop, contact, and pickup address fields.');
+      return;
+    }
+    if (!_agreedToTerms) {
+      showToast(context, 'Please confirm the seller requirements before submitting.');
       return;
     }
 
@@ -2700,7 +3058,12 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
           ownerName: _ownerCtrl.text.trim(),
           phone: _phoneCtrl.text.trim(),
           email: _emailCtrl.text.trim(),
-          address: _addressCtrl.text.trim(),
+          address: [
+            _houseCtrl.text.trim(),
+            _streetCtrl.text.trim(),
+            'Brgy. ${_barangayCtrl.text.trim()}',
+            _city == null ? '' : (_province == 'Metro Manila' ? '$_city, Metro Manila' : _province == 'Independent Cities' ? _city! : '$_city, $_province'),
+          ].where((part) => part.trim().isNotEmpty && part != 'Brgy.').join(', '),
           category: _category,
           businessType: _businessType,
           payoutMethod: _payoutMethod,
@@ -2787,12 +3150,16 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
   @override
   Widget build(BuildContext context) {
     final application = globalSellerApplicationData;
+    final applicationStatus = application?['status']?.toString().toLowerCase();
+    final approved = applicationStatus == 'approved';
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Start Selling on Goodies'),
       ),
-      body: application != null
+      body: _loadingApplication && application == null
+          ? const Center(child: CircularProgressIndicator())
+          : application != null
           ? Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
@@ -2805,13 +3172,24 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
                       color: AppColors.sand,
                       shape: BoxShape.circle,
                     ),
-                    child: const Icon(Icons.pending_actions_rounded,
+                    child: Icon(approved ? Icons.verified_rounded : Icons.pending_actions_rounded,
                         color: AppColors.ink, size: 40),
                   ),
                   const SizedBox(height: 16),
-                  const Text('Application Under Review',
-                      style:
-                          TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                  Text(approved ? 'Welcome to Goodies!' : applicationStatus == 'rejected' ? 'Application Not Approved' : 'Application Under Review',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                  if (approved) ...[
+                    const SizedBox(height: 8),
+                    const Text('Your seller application has been approved. Open your seller portal to add products and manage orders.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted)),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () => launchUrl(Uri.parse('https://daily-tail-portal.daily-tail-profile-api.workers.dev/seller'), mode: LaunchMode.externalApplication),
+                      icon: const Icon(Icons.open_in_new_rounded),
+                      label: const Text('Open Seller Portal'),
+                      style: FilledButton.styleFrom(backgroundColor: AppColors.ink),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Text(
                     'Reference #${application['refNo']}',
@@ -2841,8 +3219,8 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
                         _buildSummaryRow('Payout Method',
                             application['payoutMethod'] ?? ''),
                         const Divider(height: 18, color: AppColors.line),
-                        const Text(
-                          'Estimated approval within 24 hours. We will notify you via SMS and Email.',
+                        Text(
+                          approved ? 'Your seller access is ready.' : applicationStatus == 'rejected' ? 'Please contact Goodies support if you need more information.' : 'Estimated approval within 24 hours. We will notify you via SMS and Email.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                               fontSize: 11, color: AppColors.ink),
@@ -2851,7 +3229,7 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  OutlinedButton(
+                  if (!approved) OutlinedButton(
                     onPressed: () {
                       setState(() => globalSellerApplicationData = null);
                     },
@@ -3048,9 +3426,10 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
                   const SizedBox(height: 10),
 
                   TextField(
-                    controller: _addressCtrl,
+                    controller: _emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
                     decoration: InputDecoration(
-                      labelText: 'Pickup City / Warehouse Address *',
+                      labelText: 'Email Address',
                       filled: true,
                       fillColor: AppColors.sandSoft,
                       border: OutlineInputBorder(
@@ -3059,6 +3438,24 @@ class _GoodiesStartSellingPageState extends State<_GoodiesStartSellingPage> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 10),
+
+                  InkWell(
+                    onTap: _chooseBusinessLocation,
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Province and City *', prefixIcon: const Icon(Icons.location_on_outlined), filled: true, fillColor: AppColors.sandSoft, border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none)),
+                      child: Text(_city == null ? 'Choose province and city' : (_province == 'Metro Manila' ? '$_city, Metro Manila' : _province == 'Independent Cities' ? _city! : '$_city, $_province')),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  for (final entry in [
+                    (_barangayCtrl, 'Barangay *', 'Enter barangay'),
+                    (_streetCtrl, 'Street *', 'Enter street'),
+                    (_houseCtrl, 'House / Building No. *', 'Enter house or building number'),
+                  ]) ...[
+                    TextField(controller: entry.$1, decoration: InputDecoration(labelText: entry.$2, hintText: entry.$3, filled: true, fillColor: AppColors.sandSoft, border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none))),
+                    const SizedBox(height: 10),
+                  ],
                   const SizedBox(height: 18),
 
                   const Text('Preferred Payout Account',

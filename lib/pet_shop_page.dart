@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'goodies_api.dart';
 import 'main.dart';
+import 'user_data_api.dart';
+import 'reminder_notifications.dart';
 import 'philippine_localities.dart';
 
 part 'goodies_services_pages.dart';
@@ -13,6 +18,7 @@ part 'goodies_services_pages.dart';
 /// DELIVERY DESTINATION & RECIPIENT MODEL
 /// ===============================================================
 class DeliveryAddress {
+  String id;
   String recipientName;
   String phoneNumber;
   String streetAddress;
@@ -22,6 +28,7 @@ class DeliveryAddress {
   String label; // 'Home', 'Work', 'Pet Daycare'
 
   DeliveryAddress({
+    String? id,
     required this.recipientName,
     required this.phoneNumber,
     required this.streetAddress,
@@ -29,7 +36,7 @@ class DeliveryAddress {
     this.postalCode = '1100',
     this.deliveryNotes = 'Ring doorbell twice, dogs might bark! 🐾',
     this.label = 'Home',
-  });
+  }) : id = id ?? 'addr-${DateTime.now().microsecondsSinceEpoch}';
 
   bool get isEmpty =>
       recipientName.trim().isEmpty ||
@@ -54,6 +61,7 @@ class DeliveryAddress {
     String? label,
   }) {
     return DeliveryAddress(
+      id: id,
       recipientName: recipientName ?? this.recipientName,
       phoneNumber: phoneNumber ?? this.phoneNumber,
       streetAddress: streetAddress ?? this.streetAddress,
@@ -63,6 +71,29 @@ class DeliveryAddress {
       label: label ?? this.label,
     );
   }
+
+  factory DeliveryAddress.fromJson(Map<String, dynamic> json) => DeliveryAddress(
+        id: json['id'] as String?,
+        recipientName: json['recipientName'] as String? ?? '',
+        phoneNumber: json['phoneNumber'] as String? ?? '',
+        streetAddress: json['streetAddress'] as String? ?? '',
+        city: json['city'] as String? ?? '',
+        postalCode: json['postalCode'] as String? ?? '',
+        deliveryNotes: json['deliveryNotes'] as String? ?? '',
+        label: json['label'] as String? ?? 'Home',
+      );
+
+  Map<String, dynamic> toJson({bool isDefault = false}) => {
+        'id': id,
+        'recipientName': recipientName,
+        'phoneNumber': phoneNumber,
+        'streetAddress': streetAddress,
+        'city': city,
+        'postalCode': postalCode,
+        'deliveryNotes': deliveryNotes,
+        'label': label,
+        'isDefault': isDefault,
+      };
 }
 
 // Global active delivery destination across Pet Shop, Cart, and Checkout
@@ -208,6 +239,7 @@ class _ShopProduct {
   final String details;
   final String packageSize;
   final String imageAsset;
+  final List<String> images;
   final String productUrl;
   final double price;
   final double originalPrice;
@@ -227,6 +259,7 @@ class _ShopProduct {
     required this.details,
     required this.packageSize,
     required this.imageAsset,
+    this.images = const [],
     required this.productUrl,
     required this.price,
     required this.originalPrice,
@@ -267,6 +300,9 @@ class _ShopProduct {
       details: json['details'] as String? ?? '',
       packageSize: json['packageSize'] as String? ?? '',
       imageAsset: json['imageAsset'] as String? ?? '',
+      images: (json['images'] as List? ?? const [])
+          .whereType<String>()
+          .toList(),
       productUrl: json['productUrl'] as String? ?? '',
       price: (json['price'] as num?)?.toDouble() ?? 0,
       originalPrice: (json['originalPrice'] as num?)?.toDouble() ?? 0,
@@ -279,6 +315,43 @@ class _ShopProduct {
           json['isOfficialSeller'] == true || json['isOfficialSeller'] == 1,
     );
   }
+}
+
+Widget _productPhoto(
+  _ShopProduct product, {
+  BoxFit fit = BoxFit.contain,
+  String? imageData,
+}) {
+  final selectedImage = imageData ??
+      (product.images.isNotEmpty ? product.images.first : null);
+  if (selectedImage != null) {
+    final data = selectedImage;
+    final comma = data.indexOf(',');
+    if (data.startsWith('data:image/') && comma >= 0) {
+      try {
+        return Image.memory(
+          base64Decode(data.substring(comma + 1)),
+          fit: fit,
+          errorBuilder: (_, _, _) => const Icon(
+            Icons.image_not_supported_outlined,
+            color: AppColors.muted,
+            size: 36,
+          ),
+        );
+      } catch (_) {
+        // Use the bundled fallback if an older or malformed server record arrives.
+      }
+    }
+  }
+  return Image.asset(
+    product.imageAsset,
+    fit: fit,
+    errorBuilder: (_, _, _) => const Icon(
+      Icons.image_not_supported_outlined,
+      color: AppColors.muted,
+      size: 36,
+    ),
+  );
 }
 
 String _formatReviewDate(String? raw) {
@@ -1069,6 +1142,7 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
     activeDeliveryAddress.postalCode = address.postalCode;
     activeDeliveryAddress.deliveryNotes = address.deliveryNotes;
     activeDeliveryAddress.label = 'Address';
+    unawaited(appState.persistAccountData());
   }
 
   void _save() {
@@ -1086,6 +1160,7 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
     }
 
     final saved = DeliveryAddress(
+      id: widget.isNew ? null : widget.address!.id,
       recipientName: name,
       phoneNumber: _phone.text.trim(),
       streetAddress: street,
@@ -1114,6 +1189,7 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
       activeDeliveryAddress.label = 'Address';
     }
     widget.onSaved?.call();
+    unawaited(appState.persistAccountData());
     Navigator.pop(context);
   }
 
@@ -1490,120 +1566,6 @@ class _PetShopPageState extends State<PetShopPage> {
                 // GOODIES QUICK ACTIONS UNDER BANNER (Orders, Coupons, Messages, Payments, Address, Start Selling)
                 _buildGoodiesQuickActions(context),
 
-                // SHOPS FROM DATABASE
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                  child: Row(
-                    children: [
-                      const Text(
-                        'Official Shops',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w900,
-                          color: AppColors.ink,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${_goodiesShops.length} stores',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                SizedBox(
-                  height: 82,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-                    itemCount: _goodiesShops.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 10),
-                    itemBuilder: (context, i) {
-                      final shop = _goodiesShops[i];
-                      final count = _shopProducts
-                          .where((p) => p.shopId == shop.id || p.sellerName == shop.name)
-                          .length;
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (_) => _GoodiesShopPage(
-                                shop: shop,
-                                allProducts: _shopProducts,
-                                onAddProduct: (p) {
-                                  setState(() => _cart[p] = (_cart[p] ?? 0) + 1);
-                                },
-                              ),
-                            ),
-                          );
-                        },
-                        child: Container(
-                          width: 215,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 40,
-                                height: 40,
-                                decoration: const BoxDecoration(
-                                  color: AppColors.blueSoft,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.storefront_rounded,
-                                  color: AppColors.ink,
-                                  size: 20,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Text(
-                                      shop.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: AppColors.ink,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '$count ${count == 1 ? 'product' : 'products'} · ${shop.location}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 10.5,
-                                        color: AppColors.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-
                 // Categories horizontal list
                 SizedBox(
                   height: 44,
@@ -1730,16 +1692,7 @@ class _PetShopPageState extends State<PetShopPage> {
                                         BorderRadius.circular(14),
                                       ),
                                       padding: const EdgeInsets.all(10),
-                                      child: Image.asset(
-                                        product.imageAsset,
-                                        fit: BoxFit.contain,
-                                        errorBuilder: (_, _, _) =>
-                                        const Icon(
-                                          Icons.image_not_supported_outlined,
-                                          color: AppColors.muted,
-                                          size: 36,
-                                        ),
-                                      ),
+                                      child: _productPhoto(product),
                                     ),
                                     // Promo Badge
                                     if (!product.inStock && product.badge != null)
@@ -2189,15 +2142,15 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
                   borderRadius: BorderRadius.circular(24),
                 ),
                 padding: const EdgeInsets.all(20),
-                child: Image.asset(
-                  widget.product.imageAsset,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => const Icon(
-                    Icons.image_not_supported_outlined,
-                    color: AppColors.muted,
-                    size: 52,
-                  ),
-                ),
+                child: widget.product.images.length > 1
+                    ? PageView.builder(
+                        itemCount: widget.product.images.length,
+                        itemBuilder: (_, index) => _productPhoto(
+                          widget.product,
+                          imageData: widget.product.images[index],
+                        ),
+                      )
+                    : _productPhoto(widget.product),
               ),
               if (!widget.product.inStock && widget.product.badge != null)
                 Positioned(
@@ -2774,13 +2727,7 @@ class _ShopProductDetailsPageState extends State<_ShopProductDetailsPage> {
                                     borderRadius: BorderRadius.circular(10),
                                   ),
                                   padding: const EdgeInsets.all(6),
-                                  child: Image.asset(
-                                    related.imageAsset,
-                                    fit: BoxFit.contain,
-                                    errorBuilder: (_, _, _) => const Icon(
-                                        Icons.image_not_supported_outlined,
-                                        color: AppColors.muted),
-                                  ),
+                                  child: _productPhoto(related),
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -3142,13 +3089,7 @@ class _PetShopCartPageState extends State<_PetShopCartPage> {
                       color: AppColors.blueSoft,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Image.asset(
-                      product.imageAsset,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Icon(
-                          Icons.image_not_supported_outlined,
-                          color: AppColors.muted),
-                    ),
+                    child: _productPhoto(product),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -3406,7 +3347,7 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
     }
   }
 
-  void _confirmAndPlaceOrder() {
+  Future<void> _confirmAndPlaceOrder() async {
     if (activeDeliveryAddress.isEmpty) {
       showToast(context, 'Please add a delivery address first.');
       return;
@@ -3432,6 +3373,7 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
       items: widget.products.entries
           .map((e) => GoodiesOrderItem(
                 productId: e.key.id,
+                shopId: e.key.shopId,
                 name: e.key.name,
                 imageAsset: e.key.imageAsset,
                 price: e.key.price,
@@ -3442,16 +3384,18 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
           .toList(),
       trackingLogs: [
         'Seller notified to pack your order',
-        'Payment verified via $_paymentLabel',
+        _paymentMethod == 'Cash on Delivery'
+            ? 'Payment due when the parcel arrives'
+            : 'Payment is waiting for checkout confirmation',
         'Order #$orderId placed successfully',
       ],
     );
     globalGoodiesOrders.insert(0, newOrder);
 
-    unawaited(() async {
-      final api = GoodiesApi();
-      try {
-        await api.submitOrder(
+    final api = GoodiesApi();
+    var orderSaved = false;
+    try {
+      await api.submitOrder(
           orderId: orderId,
           sellerName: seller,
           shopId: widget.products.isNotEmpty
@@ -3465,6 +3409,8 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
           paymentMethod: _paymentLabel,
           deliveryAddress: activeDeliveryAddress.fullAddress,
           buyerName: activeDeliveryAddress.recipientName,
+          buyerPhone: activeDeliveryAddress.phoneNumber,
+          deliveryInstructions: activeDeliveryAddress.deliveryNotes,
           trackingNumber: newOrder.trackingNumber,
           items: widget.products.entries
               .map((e) => {
@@ -3476,12 +3422,21 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
                     'quantity': e.value,
                   })
               .toList(),
-        );
-      } catch (_) {
-      } finally {
-        api.close();
+      );
+      orderSaved = true;
+      if (_paymentMethod != 'Cash on Delivery') {
+        final checkoutUrl = await api.createXenditSession(orderId);
+        final launched = await launchUrl(Uri.parse(checkoutUrl), mode: LaunchMode.externalApplication);
+        if (!launched) throw StateError('Could not open Xendit checkout.');
       }
-    }());
+    } catch (error) {
+      if (!orderSaved) globalGoodiesOrders.removeWhere((order) => order.id == orderId);
+      if (mounted) showToast(context, error.toString().replaceFirst('Bad state: ', ''));
+      api.close();
+      return;
+    } finally {
+      api.close();
+    }
 
     showDialog<void>(
       context: context,
@@ -3504,8 +3459,8 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
                     color: AppColors.ink, size: 44),
               ),
               const SizedBox(height: 16),
-              const Text(
-                'Order Placed Successfully! 🎉',
+              Text(
+                _paymentMethod == 'Cash on Delivery' ? 'Order Placed Successfully! 🎉' : 'Order saved · payment pending',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
                 textAlign: TextAlign.center,
               ),
@@ -3562,7 +3517,9 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
               ),
               const SizedBox(height: 14),
               Text(
-                'Your pet\'s items will arrive within 2-3 business days via $_paymentLabel.',
+                _paymentMethod == 'Cash on Delivery'
+                    ? 'Your pet\'s items will arrive within 2-3 business days via $_paymentLabel.'
+                    : 'Complete checkout in the Xendit window. Refresh My Orders after paying to see the latest status.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 12, color: AppColors.muted),
               ),
@@ -3810,13 +3767,7 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
                             color: AppColors.blueSoft,
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          child: Image.asset(
-                            p.imageAsset,
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, _, _) => const Icon(
-                                Icons.image_not_supported_outlined,
-                                color: AppColors.muted),
-                          ),
+                        child: _productPhoto(p),
                         ),
                         const SizedBox(width: 10),
                         Expanded(

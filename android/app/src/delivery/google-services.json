@@ -1,0 +1,76 @@
+{
+  "project_info": {
+    "project_number": "771368369773",
+    "project_id": "daily-tail-5c9ff",
+    "storage_bucket": "daily-tail-5c9ff.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:771368369773:android:9493bd23fde8e814400964",
+        "android_client_info": {
+          "package_name": "com.example.daily_tail"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "771368369773-9f2lul7lvqe1vvufblf7pefn51o0k6vf.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.daily_tail",
+            "certificate_hash": "aec80eff5dc54c488f86e944044e54f9331c344b"
+          }
+        },
+        {
+          "client_id": "771368369773-upv9s5j2ud3m87p2qs7rbhq2csb0fc1h.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDeq-tySVUiETI4l0e2wbSlhNktKUrjJ1M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "771368369773-upv9s5j2ud3m87p2qs7rbhq2csb0fc1h.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:771368369773:android:8cc9a07d803fd5af400964",
+        "android_client_info": {
+          "package_name": "com.example.daily_tail.delivery"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "771368369773-upv9s5j2ud3m87p2qs7rbhq2csb0fc1h.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDeq-tySVUiETI4l0e2wbSlhNktKUrjJ1M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "771368369773-upv9s5j2ud3m87p2qs7rbhq2csb0fc1h.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

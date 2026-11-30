@@ -10,6 +10,7 @@ import {
   ShoppingBag,
   Star,
   Store,
+  Truck,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -17,11 +18,14 @@ import DashboardShell from '../components/DashboardShell';
 import {
   decideSellerApplication,
   fetchAdminApplications,
+  fetchAdminDeliveryDrivers,
   fetchAdminOverview,
   fetchAdminSales,
   fetchAdminSellers,
   fetchAdminUsers,
   updateAdminOrderStatus,
+  assignDeliveryDriver,
+  registerAdminDeliveryDriver,
   updateSellerAccountStatus,
 } from '../portalApi';
 
@@ -36,6 +40,7 @@ const ADMIN_NAV = [
       { id: 'users', label: 'Users & MAU', icon: Users },
       { id: 'sellers', label: 'Sellers Performance', icon: BarChart3 },
       { id: 'sales', label: 'Sales & Orders', icon: ShoppingBag },
+      { id: 'drivers', label: 'Delivery Drivers', icon: Truck },
       { id: 'applications', label: 'Seller Applications', icon: ClipboardCheck },
     ],
   },
@@ -46,6 +51,7 @@ const NAV_TITLES = {
   users: 'Users & MAU',
   sellers: 'Sellers Performance',
   sales: 'Sales & Orders',
+  drivers: 'Delivery Drivers',
   applications: 'Seller Applications',
 };
 
@@ -63,12 +69,19 @@ export default function AdminDashboardPage({
   const [actionBusy, setActionBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [assigningOrder, setAssigningOrder] = useState(null);
+  const [driverUid, setDriverUid] = useState('');
+  const [driverName, setDriverName] = useState('');
+  const [driverPhoto, setDriverPhoto] = useState('');
+  const [driverPage, setDriverPage] = useState(0);
+  const [newDriver, setNewDriver] = useState({ uid: '', displayName: '', email: '', photoUrl: '', photoData: '' });
 
   const [overview, setOverview] = useState(null);
   const [usersData, setUsersData] = useState(null);
   const [sellersData, setSellersData] = useState(null);
   const [salesData, setSalesData] = useState(null);
   const [appsData, setAppsData] = useState(null);
+  const [driversData, setDriversData] = useState(null);
 
   const loadTab = useCallback(
     async (tab = activeTab) => {
@@ -82,7 +95,11 @@ export default function AdminDashboardPage({
         } else if (tab === 'sellers') {
           setSellersData(await fetchAdminSellers(user));
         } else if (tab === 'sales') {
-          setSalesData(await fetchAdminSales(user));
+          const [sales, driverList] = await Promise.all([fetchAdminSales(user), fetchAdminDeliveryDrivers(user)]);
+          setSalesData(sales);
+          setDriversData(driverList);
+        } else if (tab === 'drivers') {
+          setDriversData(await fetchAdminDeliveryDrivers(user));
         } else if (tab === 'applications') {
           setAppsData(await fetchAdminApplications(user));
         }
@@ -126,6 +143,64 @@ export default function AdminDashboardPage({
     } finally {
       setActionBusy(false);
     }
+  }
+
+  async function handleAssignDriver() {
+    if (!assigningOrder || !driverUid.trim()) return;
+    setActionBusy(true);
+    setError('');
+    try {
+      await assignDeliveryDriver(user, { orderId: assigningOrder.id, driverUid: driverUid.trim(), driverName: driverName.trim() || 'Delivery rider' });
+      setNotice(`Rider assigned to order #${assigningOrder.id}.`);
+      setAssigningOrder(null);
+      setDriverUid('');
+      setDriverName('');
+      setDriverPhoto('');
+      await loadTab('sales');
+    } catch (err) {
+      setError(err.message || 'Could not assign rider.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleRegisterDriver(event) {
+    event.preventDefault();
+    setActionBusy(true);
+    setError('');
+    try {
+      await registerAdminDeliveryDriver(user, newDriver);
+      setNewDriver({ uid: '', displayName: '', email: '', photoUrl: '', photoData: '' });
+      setNotice(`Added ${newDriver.displayName} to the delivery driver roster.`);
+      await loadTab('drivers');
+    } catch (err) {
+      setError(err.message || 'Could not register driver.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  function handleDriverPhotoFile(event) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Choose a JPG, PNG, or WebP photo.');
+      input.value = '';
+      return;
+    }
+    if (file.size > 500 * 1024) {
+      setError('Driver photos must be 500 KB or smaller.');
+      input.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setError('');
+      setNewDriver((current) => ({ ...current, photoUrl: '', photoData: String(reader.result || '') }));
+    };
+    reader.onerror = () => setError('Could not read that photo. Please try another image.');
+    reader.readAsDataURL(file);
   }
 
   async function handleApplicationDecision(applicationId, decision) {
@@ -181,6 +256,8 @@ export default function AdminDashboardPage({
               'Shop inventory, order sales, ratings, and seller portal account controls.'}
             {activeTab === 'sales' &&
               'Goodies orders, revenue totals, and fulfillment status management.'}
+            {activeTab === 'drivers' &&
+              'Manage the accounts allowed to receive and deliver orders.'}
             {activeTab === 'applications' &&
               'Review pending seller applications and approve new Goodies shops.'}
           </p>
@@ -662,16 +739,10 @@ export default function AdminDashboardPage({
                         <td><strong>₱{Number(o.totalAmount).toFixed(2)}</strong></td>
                         <td>{o.paymentMethod || '—'}</td>
                         <td>
-                          <select
-                            className="sf-select"
-                            value={o.status}
-                            disabled={actionBusy}
-                            onChange={(e) => handleOrderStatusChange(o.id, e.target.value)}
-                          >
-                            <option value="processing">Processing</option>
-                            <option value="beingDelivered">Being Delivered</option>
-                            <option value="delivered">Delivered</option>
-                          </select>
+                          <div className="sf-btn-group">
+                            <span className={`sf-stock-pill ${o.status === 'successful_delivery' ? 'in' : ['cancelled','unsuccessful_delivery'].includes(o.status) ? 'out' : 'low'}`}>{o.status === 'packed' ? 'Waiting for shipment' : String(o.status).replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase())}</span>
+                            {o.status === 'shipped' && <button type="button" className="sf-action-btn approve" disabled={actionBusy} onClick={() => { setDriverPage(0); setAssigningOrder(o); }}>Assign rider</button>}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -683,6 +754,45 @@ export default function AdminDashboardPage({
               </div>
             </section>
           </>
+        );
+      })()}
+
+      {activeTab === 'drivers' && (() => {
+        const drivers = driversData?.drivers || [];
+        return (
+          <div className="sf-driver-admin-layout">
+            <section className="sf-panel">
+              <div className="sf-panel-head">
+                <h2>Delivery driver roster</h2>
+                <p>Only active accounts registered here can be assigned orders or use the delivery app.</p>
+              </div>
+              <div className="sf-table-wrap">
+                <table className="sf-table">
+                  <thead><tr><th>Driver</th><th>Email</th><th>Firebase UID</th><th>Status</th></tr></thead>
+                  <tbody>{drivers.map((driver) => (
+                    <tr key={driver.uid}>
+                      <td><span className="sf-driver-person">{driver.photoUrl ? <img src={driver.photoUrl} alt="" /> : <span className="sf-driver-avatar-fallback">{driver.displayName.slice(0, 1).toUpperCase()}</span>}<strong>{driver.displayName}</strong></span></td>
+                      <td>{driver.email}</td><td><code>{driver.uid}</code></td><td><span className="sf-stock-pill in">Active</span></td>
+                    </tr>
+                  ))}{drivers.length === 0 && !loading && <tr><td colSpan={4} className="sf-empty">No drivers registered yet. Add a Firebase account below.</td></tr>}</tbody>
+                </table>
+              </div>
+            </section>
+            <section className="sf-panel">
+              <div className="sf-panel-head"><h2>Register a driver account</h2><p>Create the account in Firebase Authentication first, then add its UID here. Passwords belong in Firebase Auth and are never stored in the driver database.</p></div>
+              <form className="sf-driver-register" onSubmit={handleRegisterDriver}>
+                <label className="sf-field"><span>Firebase user UID</span><input required value={newDriver.uid} onChange={(e) => setNewDriver({ ...newDriver, uid: e.target.value })} placeholder="Copy from Firebase Authentication" /></label>
+                <div className="sf-form-row">
+                  <label className="sf-field"><span>Driver name</span><input required value={newDriver.displayName} onChange={(e) => setNewDriver({ ...newDriver, displayName: e.target.value })} /></label>
+                  <label className="sf-field"><span>Email</span><input required type="email" value={newDriver.email} onChange={(e) => setNewDriver({ ...newDriver, email: e.target.value })} /></label>
+                </div>
+                <label className="sf-field"><span>Photo URL (optional)</span><input type="url" value={newDriver.photoUrl} onChange={(e) => setNewDriver({ ...newDriver, photoUrl: e.target.value, photoData: '' })} placeholder="https://…" /></label>
+                <label className="sf-field"><span>Or upload from this device</span><input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={handleDriverPhotoFile} /><small className="sf-muted">JPG, PNG, or WebP · maximum 500 KB</small></label>
+                {(newDriver.photoData || newDriver.photoUrl) && <div className="sf-driver-photo-preview"><img src={newDriver.photoData || newDriver.photoUrl} alt="Driver photo preview" /><span>Photo preview</span><button type="button" className="sf-action-btn" onClick={() => setNewDriver({ ...newDriver, photoUrl: '', photoData: '' })}>Remove photo</button></div>}
+                <button className="sf-action-btn approve" disabled={actionBusy} type="submit">Register driver</button>
+              </form>
+            </section>
+          </div>
         );
       })()}
 
@@ -780,6 +890,30 @@ export default function AdminDashboardPage({
           </section>
         );
       })()}
+      {assigningOrder && (
+        <div className="dt-modal-backdrop" role="presentation">
+          <section className="dt-modal dt-driver-modal" role="dialog" aria-modal="true" aria-labelledby="assign-rider-title">
+            <h2 id="assign-rider-title">Assign delivery rider</h2>
+            <p>Order #{assigningOrder.id} will become Ready for delivery. Choose an active driver account.</p>
+            <div className="sf-driver-grid">
+              {(driversData?.drivers || []).slice(driverPage * 5, driverPage * 5 + 5).map((rider) => {
+                const selected = rider.uid === driverUid;
+                return <button key={rider.uid} type="button" className={`sf-driver-choice${selected ? ' selected' : ''}`} onClick={() => { setDriverUid(rider.uid); setDriverName(rider.displayName); setDriverPhoto(rider.photoUrl || ''); }}>
+                  {rider.photoUrl ? <img src={rider.photoUrl} alt="" /> : <span className="sf-driver-avatar-fallback">{rider.displayName.slice(0, 1).toUpperCase()}</span>}
+                  <strong>{rider.displayName}</strong><small>{rider.email}</small>
+                </button>;
+              })}
+            </div>
+            {(driversData?.drivers || []).length === 0 && <p className="sf-empty">No active drivers yet. Add them under Admin → Delivery Drivers.</p>}
+            {(driversData?.drivers || []).length > 5 && <div className="sf-driver-pages"><button type="button" className="sf-action-btn" disabled={driverPage === 0} onClick={() => setDriverPage((page) => page - 1)}>Previous</button><span>Page {driverPage + 1} of {Math.ceil((driversData?.drivers || []).length / 5)}</span><button type="button" className="sf-action-btn" disabled={(driverPage + 1) * 5 >= (driversData?.drivers || []).length} onClick={() => setDriverPage((page) => page + 1)}>Next 5</button></div>}
+            {driverUid && <p className="sf-muted">Selected: {driverPhoto && <img className="sf-driver-selected-photo" src={driverPhoto} alt="" />} {driverName}</p>}
+            <div className="sf-btn-group" style={{ justifyContent: 'flex-end', marginTop: 18 }}>
+              <button className="sf-action-btn" onClick={() => setAssigningOrder(null)}>Cancel</button>
+              <button className="sf-action-btn approve" disabled={actionBusy || !driverUid.trim()} onClick={handleAssignDriver}>Assign</button>
+            </div>
+          </section>
+        </div>
+      )}
     </DashboardShell>
   );
 }

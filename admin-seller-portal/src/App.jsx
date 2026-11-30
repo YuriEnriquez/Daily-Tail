@@ -27,6 +27,20 @@ export default function App() {
   }, [dark]);
 
   useEffect(() => {
+    const activeRole =
+      portalAccount?.role ||
+      (route === '/admin' ? 'admin' : route === '/seller' ? 'seller' : null);
+
+    if (activeRole === 'admin') {
+      document.title = 'Daily Tail Admin Portal';
+    } else if (activeRole === 'seller') {
+      document.title = 'Daily Tail Seller Portal';
+    } else {
+      document.title = 'Daily Tail Portal';
+    }
+  }, [route, portalAccount]);
+
+  useEffect(() => {
     const onPopState = () => setRoute(normalizePath(window.location.pathname));
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);

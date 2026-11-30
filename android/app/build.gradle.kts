@@ -34,6 +34,15 @@ android {
         versionName = flutter.versionName
     }
 
+    flavorDimensions += "app"
+    productFlavors {
+        create("dailyTail") { dimension = "app" }
+        create("delivery") {
+            dimension = "app"
+            applicationIdSuffix = ".delivery"
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

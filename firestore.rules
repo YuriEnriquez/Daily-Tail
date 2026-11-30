@@ -1,0 +1,56 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isShopMember(shopId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/shops/$(shopId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/shops/$(shopId)/members/$(request.auth.uid)).data.active == true;
+    }
+
+    match /shops/{shopId}/members/{memberUid} {
+      allow read: if signedIn() && request.auth.uid == memberUid;
+      // Memberships must be provisioned by a trusted administrator in Firebase Console.
+      allow write: if false;
+    }
+
+    match /shops/{shopId}/conversations/{buyerUid} {
+      function isBuyer() {
+        return signedIn() && request.auth.uid == buyerUid;
+      }
+
+      allow get: if isBuyer() || isShopMember(shopId);
+      // Keep the seller membership check independent from buyer document fields so
+      // an empty shop inbox can still be listed safely.
+      allow list: if isShopMember(shopId);
+      allow list: if signedIn() && resource.data.buyerUid == request.auth.uid;
+      allow create: if isBuyer() &&
+        request.resource.data.buyerUid == buyerUid &&
+        request.resource.data.shopId == shopId;
+      allow update: if (isBuyer() || isShopMember(shopId)) &&
+        request.resource.data.buyerUid == resource.data.buyerUid &&
+        request.resource.data.shopId == resource.data.shopId &&
+        request.resource.data.lastMessage is string &&
+        request.resource.data.lastMessage.size() > 0 &&
+        request.resource.data.lastMessage.size() <= 1000;
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if request.auth != null &&
+          (isShopMember(shopId) || request.auth.uid == buyerUid);
+        allow create: if signedIn() &&
+          request.resource.data.senderUid == request.auth.uid &&
+          request.resource.data.text is string &&
+          request.resource.data.text.size() > 0 &&
+          request.resource.data.text.size() <= 1000 &&
+          request.resource.data.createdAt == request.time &&
+          ((request.auth.uid == buyerUid && request.resource.data.senderRole == 'buyer') ||
+           (isShopMember(shopId) && request.resource.data.senderRole == 'shop'));
+        allow update, delete: if false;
+      }
+    }
+  }
+}

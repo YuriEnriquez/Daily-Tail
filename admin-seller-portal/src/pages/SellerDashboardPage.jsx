@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Boxes,
+  Bell,
   Edit3,
   LayoutDashboard,
   MessageSquare,
+  ImagePlus,
   Package,
   Plus,
   RefreshCw,
@@ -16,15 +18,20 @@ import {
 import DashboardShell from '../components/DashboardShell';
 import {
   deleteSellerProduct,
-  fetchSellerMessages,
   fetchSellerOverview,
   fetchSellerProducts,
   fetchSellerSales,
-  replySellerMessage,
   saveSellerProduct,
   updateSellerOrderStatus,
   updateSellerStock,
 } from '../portalApi';
+import {
+  hasActiveShopMembership,
+  sendSellerMessage,
+  watchSellerConversationMessages,
+  watchSellerConversations,
+  markSellerConversationRead,
+} from '../sellerMessages';
 
 const SELLER_NAV = [
   {
@@ -69,6 +76,7 @@ const EMPTY_PRODUCT = {
   details: '',
   packageSize: '1 kg pack',
   imageAsset: 'assets/images/pet_shop/orijen.png',
+  images: [],
   price: '',
   originalPrice: '',
   stockQty: '25',
@@ -96,8 +104,17 @@ export default function SellerDashboardPage({
   const [stockDrafts, setStockDrafts] = useState({});
   const [salesData, setSalesData] = useState(null);
   const [messagesData, setMessagesData] = useState(null);
+  const [threadMessages, setThreadMessages] = useState([]);
   const [selectedBuyerUid, setSelectedBuyerUid] = useState('');
   const [replyText, setReplyText] = useState('');
+  const chatWorkspaceRef = useRef(null);
+  const chatLogRef = useRef(null);
+  const [chatListWidth, setChatListWidth] = useState(() => {
+    const saved = Number(localStorage.getItem('seller-chat-list-width'));
+    return Number.isFinite(saved) && saved >= 240 ? saved : 320;
+  });
+  const firestoreShopId =
+    portalAccount?.shopId || overview?.shop?.id || productsData?.shopId || '';
 
   const [formOpen, setFormOpen] = useState(false);
   const [formState, setFormState] = useState(EMPTY_PRODUCT);
@@ -119,12 +136,6 @@ export default function SellerDashboardPage({
           setStockDrafts(drafts);
         } else if (tab === 'sales') {
           setSalesData(await fetchSellerSales(user));
-        } else if (tab === 'messages') {
-          const res = await fetchSellerMessages(user);
-          setMessagesData(res);
-          if (!selectedBuyerUid && res.threads?.length > 0) {
-            setSelectedBuyerUid(res.threads[0].buyerUid);
-          }
         }
       } catch (err) {
         setError(err.message || 'Could not load seller data.');
@@ -132,12 +143,83 @@ export default function SellerDashboardPage({
         setLoading(false);
       }
     },
-    [activeTab, selectedBuyerUid, user]
+    [activeTab, user]
   );
 
   useEffect(() => {
     loadTab(activeTab);
   }, [activeTab, loadTab]);
+
+  useEffect(() => {
+    const shopId = firestoreShopId;
+    if (activeTab !== 'messages') return undefined;
+    if (!shopId) {
+      setLoading(false);
+      setError('Could not determine the shop assigned to this seller account.');
+      return undefined;
+    }
+    setLoading(true);
+    let cancelled = false;
+    let stopListening;
+    hasActiveShopMembership(shopId, user.uid).then((membership) => {
+      if (cancelled) return;
+      if (!membership.exists || membership.active !== true) {
+        setLoading(false);
+        setError(
+          `Firestore check (${membership.projectId}, default database): ` +
+          `membership exists=${membership.exists}, active=${String(membership.active)} ` +
+          `(${membership.activeType}) at shops/${shopId}/members/${user.uid}.`,
+        );
+        return;
+      }
+      stopListening = watchSellerConversations(shopId, (threads) => {
+        setMessagesData({ threads });
+        setSelectedBuyerUid((selected) =>
+          threads.some((thread) => thread.buyerUid === selected)
+            ? selected
+            : threads[0]?.buyerUid || ''
+        );
+        setLoading(false);
+        setError('');
+      }, (err) => {
+        setLoading(false);
+        setError(`${err.message || 'Could not listen for buyer messages.'} (shop ${shopId})`);
+      });
+    }).catch((err) => {
+      if (cancelled) return;
+      setLoading(false);
+      setError(`Could not verify chat membership for shop ${shopId}: ${err.message || 'Permission denied.'}`);
+    });
+    return () => {
+      cancelled = true;
+      stopListening?.();
+    };
+  }, [activeTab, firestoreShopId, user.uid]);
+
+  useEffect(() => {
+    const shopId = firestoreShopId;
+    if (activeTab !== 'messages' || !selectedBuyerUid) {
+      setThreadMessages([]);
+      return undefined;
+    }
+    return watchSellerConversationMessages(shopId, selectedBuyerUid, setThreadMessages, (err) => {
+      setError(err.message || 'Could not load this conversation.');
+    });
+  }, [activeTab, firestoreShopId, selectedBuyerUid]);
+
+  useEffect(() => {
+    if (activeTab !== 'messages' || !selectedBuyerUid || !firestoreShopId) return;
+    markSellerConversationRead(firestoreShopId, selectedBuyerUid).catch(() => {});
+  }, [activeTab, firestoreShopId, selectedBuyerUid]);
+
+  useEffect(() => {
+    const log = chatLogRef.current;
+    if (log) log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
+  }, [threadMessages]);
+
+  useEffect(() => {
+    localStorage.setItem('seller-chat-list-width', String(chatListWidth));
+  }, [chatListWidth]);
 
   async function handleSaveProduct(e) {
     e.preventDefault();
@@ -159,6 +241,37 @@ export default function SellerDashboardPage({
     } finally {
       setActionBusy(false);
     }
+  }
+
+  async function handleProductPhotos(files) {
+    const chosen = Array.from(files || []);
+    if (chosen.length === 0) return;
+    const remaining = 5 - (formState.images || []).length;
+    if (chosen.length > remaining) {
+      setError(`You can add up to 5 photos. ${remaining} photo slot${remaining === 1 ? '' : 's'} left.`);
+      return;
+    }
+    const maxBytes = 200 * 1024;
+    const supported = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+    const encoded = [];
+    for (const file of chosen) {
+      if (!supported.has(file.type)) {
+        setError(`${file.name} is not a supported photo. Choose JPG, PNG, WEBP, or GIF.`);
+        return;
+      }
+      if (file.size > maxBytes) {
+        setError(`${file.name} is larger than 200 KB. Choose a smaller photo.`);
+        return;
+      }
+      encoded.push(await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+        reader.readAsDataURL(file);
+      }));
+    }
+    setError('');
+    setFormState((s) => ({ ...s, images: [...(s.images || []), ...encoded] }));
   }
 
   async function handleDeleteProduct(product) {
@@ -183,7 +296,7 @@ export default function SellerDashboardPage({
     try {
       await updateSellerStock(user, {
         id: product.id,
-        stockQty: inStock ? (qty === 0 ? 10 : qty) : 0,
+        stockQty: inStock ? qty : 0,
         inStock,
       });
       setNotice(`Updated stock for "${product.name}".`);
@@ -215,17 +328,25 @@ export default function SellerDashboardPage({
     setActionBusy(true);
     setError('');
     try {
-      await replySellerMessage(user, {
+      await sendSellerMessage({
+        shopId: firestoreShopId,
         buyerUid: selectedBuyerUid,
+        user,
         text: replyText.trim(),
       });
       setReplyText('');
-      await loadTab('messages');
     } catch (err) {
       setError(err.message || 'Could not send reply.');
     } finally {
       setActionBusy(false);
     }
+  }
+
+  function resizeChatList(event) {
+    const bounds = chatWorkspaceRef.current?.getBoundingClientRect();
+    if (!bounds) return;
+    const maxWidth = Math.max(280, bounds.width - 360);
+    setChatListWidth(Math.max(240, Math.min(maxWidth, event.clientX - bounds.left)));
   }
 
   const q = search.trim().toLowerCase();
@@ -524,6 +645,7 @@ export default function SellerDashboardPage({
                                 details: p.details,
                                 packageSize: p.packageSize,
                                 imageAsset: p.imageAsset,
+                                images: p.images || [],
                                 price: String(p.price),
                                 originalPrice: String(p.originalPrice),
                                 stockQty: String(p.stockQty),
@@ -539,7 +661,7 @@ export default function SellerDashboardPage({
                           <button
                             type="button"
                             className="sf-action-btn reject"
-                            disabled={actionBusy}
+                            disabled={actionBusy || String(stockDrafts[p.id] ?? p.stockQty) === String(p.stockQty)}
                             onClick={() => handleDeleteProduct(p)}
                           >
                             <Trash2 size={13} />
@@ -589,8 +711,8 @@ export default function SellerDashboardPage({
                       <td className="sf-table-primary">{p.name}</td>
                       <td>{p.category}</td>
                       <td>
-                        <span className={`sf-stock-pill ${p.inStock ? 'in' : 'out'}`}>
-                          {p.inStock ? 'In Stock' : 'Sold Out'}
+                        <span className={`sf-stock-pill ${p.stockQty <= 8 ? 'low' : p.inStock ? 'in' : 'out'}`}>
+                          {p.stockQty <= 8 && p.inStock ? `Low stock · ${p.stockQty}` : p.inStock ? 'In Stock' : 'Sold Out'}
                         </span>
                       </td>
                       <td>
@@ -610,11 +732,19 @@ export default function SellerDashboardPage({
                           <button
                             type="button"
                             className="sf-action-btn approve"
-                            disabled={actionBusy}
+                            disabled={actionBusy || String(stockDrafts[p.id] ?? p.stockQty) === String(p.stockQty)}
                             onClick={() => handleUpdateStock(p, stockDrafts[p.id])}
                           >
                             Save Qty
                           </button>
+                          {String(stockDrafts[p.id] ?? p.stockQty) !== String(p.stockQty) && (
+                            <button
+                              type="button"
+                              className="sf-action-btn"
+                              disabled={actionBusy}
+                              onClick={() => setStockDrafts((prev) => ({ ...prev, [p.id]: String(p.stockQty) }))}
+                            >Cancel</button>
+                          )}
                           <button
                             type="button"
                             className="sf-action-btn"
@@ -716,16 +846,10 @@ export default function SellerDashboardPage({
                         <td><strong>₱{Number(o.totalAmount).toFixed(2)}</strong></td>
                         <td>{o.paymentMethod || '—'}</td>
                         <td>
-                          <select
-                            className="sf-select"
-                            value={o.status}
-                            disabled={actionBusy}
-                            onChange={(e) => handleOrderStatusChange(o.id, e.target.value)}
-                          >
-                            <option value="processing">Processing</option>
-                            <option value="beingDelivered">Being Delivered</option>
-                            <option value="delivered">Delivered</option>
-                          </select>
+                          <div className="sf-btn-group">
+                            <span className={`sf-stock-pill ${['successful_delivery'].includes(o.status) ? 'in' : ['unsuccessful_delivery','cancelled'].includes(o.status) ? 'out' : 'low'}`}>{String(o.status).replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase())}</span>
+                            {({ processing: 'confirmed', confirmed: 'packed', packed: 'shipped' })[o.status] && (o.paymentMethod === 'Cash on Delivery' || o.paymentStatus === 'paid') && <button className="sf-action-btn approve" disabled={actionBusy} onClick={() => handleOrderStatusChange(o.id, ({ processing: 'confirmed', confirmed: 'packed', packed: 'shipped' })[o.status])}>Mark {({ processing: 'Confirmed', confirmed: 'Packed', packed: 'Shipped' })[o.status]}</button>}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -746,10 +870,20 @@ export default function SellerDashboardPage({
         const activeThread = threads.find((t) => t.buyerUid === selectedBuyerUid) || threads[0];
 
         return (
-          <section className="sf-grid-2">
+          <section
+            className="sf-chat-workspace"
+            ref={chatWorkspaceRef}
+            style={{ '--sf-chat-list-width': `${chatListWidth}px` }}
+          >
             <div className="sf-panel">
               <div className="sf-panel-head">
-                <h2>Buyer Conversations</h2>
+                <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  Buyer Conversations
+                  <span className="sf-unread-indicator" title={`${(messagesData?.threads || []).filter((t) => Number(t.sellerUnreadCount) > 0).length} unread conversations`}>
+                    <Bell size={15} />
+                    {(messagesData?.threads || []).filter((t) => Number(t.sellerUnreadCount) > 0).length}
+                  </span>
+                </h2>
                 <p>Messages sent to your shop in Goodies</p>
               </div>
               {threads.length === 0 ? (
@@ -757,7 +891,7 @@ export default function SellerDashboardPage({
               ) : (
                 <div className="sf-activity-list">
                   {threads.map((t) => {
-                    const last = t.messages[t.messages.length - 1];
+                    const lastText = t.lastMessage || '';
                     const selected = activeThread?.buyerUid === t.buyerUid;
                     return (
                       <button
@@ -769,7 +903,9 @@ export default function SellerDashboardPage({
                         <MessageSquare size={16} />
                         <div className="sf-activity-body" style={{ flex: 1, textAlign: 'left' }}>
                           <strong>{t.buyerName}</strong>
-                          <span>{last?.text || ''}</span>
+                          <span>{lastText}</span>
+                          <time>{t.lastMessageAt ? new Date(t.lastMessageAt).toLocaleString() : ''}</time>
+                          {Number(t.sellerUnreadCount) > 0 && <b className="sf-unread-count">{t.sellerUnreadCount}</b>}
                         </div>
                       </button>
                     );
@@ -778,7 +914,27 @@ export default function SellerDashboardPage({
               )}
             </div>
 
-            <div className="sf-panel">
+            <div
+              className="sf-chat-resizer"
+              role="separator"
+              aria-label="Resize conversation list"
+              aria-orientation="vertical"
+              aria-valuenow={chatListWidth}
+              tabIndex={0}
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                resizeChatList(event);
+              }}
+              onPointerMove={(event) => {
+                if (event.buttons === 1) resizeChatList(event);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowLeft') setChatListWidth((width) => Math.max(240, width - 20));
+                if (event.key === 'ArrowRight') setChatListWidth((width) => width + 20);
+              }}
+            />
+
+            <div className="sf-panel sf-chat-thread-panel">
               <div className="sf-panel-head">
                 <h2>{activeThread ? activeThread.buyerName : 'Conversation'}</h2>
                 <p>{activeThread ? activeThread.buyerEmail || activeThread.buyerUid : 'Select a buyer thread'}</p>
@@ -787,8 +943,8 @@ export default function SellerDashboardPage({
                 <div className="sf-empty">Select a buyer conversation to reply.</div>
               ) : (
                 <>
-                  <div className="sf-chat-log">
-                    {activeThread.messages.map((m) => (
+                  <div className="sf-chat-log" ref={chatLogRef}>
+                    {threadMessages.map((m) => (
                       <div
                         key={m.id}
                         className={`sf-chat-bubble ${m.senderRole === 'shop' ? 'shop' : 'buyer'}`}
@@ -842,6 +998,57 @@ export default function SellerDashboardPage({
                   value={formState.name}
                   onChange={(e) => setFormState((s) => ({ ...s, name: e.target.value }))}
                 />
+              </div>
+              <div className="dt-field">
+                <label className="dt-label">Product Photos (up to 5, 200 KB each)</label>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  multiple
+                  disabled={(formState.images || []).length >= 5 || actionBusy}
+                  onChange={(e) => {
+                    handleProductPhotos(e.target.files).catch((err) => setError(err.message));
+                    e.target.value = '';
+                  }}
+                />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
+                  {(formState.images || []).map((photo, index) => (
+                    <div key={`${index}-${photo.slice(-16)}`} style={{ position: 'relative' }}>
+                      <img
+                        src={photo}
+                        alt={`Product photo ${index + 1}`}
+                        style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: 10, border: '1px solid #d9e0e7' }}
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove photo ${index + 1}`}
+                        className="sf-action-btn reject"
+                        style={{ position: 'absolute', top: -7, right: -7, padding: 3 }}
+                        onClick={() => setFormState((s) => ({ ...s, images: s.images.filter((_, i) => i !== index) }))}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))}
+                  {(formState.images || []).length < 5 && (
+                    <label className="sf-action-btn" style={{ minWidth: 76, height: 76, justifyContent: 'center', cursor: 'pointer' }}>
+                      <ImagePlus size={20} />
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        multiple
+                        hidden
+                        onChange={(e) => {
+                          handleProductPhotos(e.target.files).catch((err) => setError(err.message));
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+                <small style={{ color: 'var(--dt-muted)' }}>
+                  {(formState.images || []).length}/5 photos · JPG, PNG, WEBP, or GIF
+                </small>
               </div>
               <div className="sf-form-row">
                 <div className="dt-field">

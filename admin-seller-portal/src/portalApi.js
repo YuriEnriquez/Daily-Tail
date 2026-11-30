@@ -43,6 +43,17 @@ export async function fetchAdminUsers(user) {
   return authedJson(user, '/api/portal/admin/users');
 }
 
+export async function fetchAdminDeliveryDrivers(user) {
+  return authedJson(user, '/api/portal/admin/delivery-drivers');
+}
+
+export async function registerAdminDeliveryDriver(user, { uid, email, displayName, photoUrl, photoData }) {
+  return authedJson(user, '/api/portal/admin/delivery-drivers', {
+    method: 'POST',
+    body: JSON.stringify({ uid, email, displayName, photoUrl, photoData }),
+  });
+}
+
 export async function fetchAdminSellers(user) {
   return authedJson(user, '/api/portal/admin/sellers');
 }
@@ -62,6 +73,13 @@ export async function updateAdminOrderStatus(user, { orderId, status }) {
   return authedJson(user, '/api/portal/admin/orders/status', {
     method: 'POST',
     body: JSON.stringify({ orderId, status }),
+  });
+}
+
+export async function assignDeliveryDriver(user, { orderId, driverUid, driverName }) {
+  return authedJson(user, '/api/portal/admin/orders/assign-driver', {
+    method: 'POST',
+    body: JSON.stringify({ orderId, driverUid, driverName }),
   });
 }
 

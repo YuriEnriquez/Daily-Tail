@@ -28,6 +28,8 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
   final _title = TextEditingController();
   final _notes = TextEditingController();
   late String _pet = appState.active.name;
+  String _appointmentType = 'Grooming';
+  String _appointmentReason = '';
   DateTime _date = DateUtils.dateOnly(DateTime.now());
   late TimeOfDay _time = _defaultTime(widget.kind);
   late int _repeat = repeatOptions[widget.kind]!.first.$2;
@@ -47,6 +49,8 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
       return;
     }
     _kind = item.kind;
+    _appointmentType = item.appointmentType;
+    _appointmentReason = item.appointmentReason;
     _title.text = item.title;
     _notes.text = item.notes;
     _pet = item.pet;
@@ -84,6 +88,7 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
         BarkKind.medicine => const TimeOfDay(hour: 8, minute: 0),
         BarkKind.fleaTick => const TimeOfDay(hour: 9, minute: 0),
         BarkKind.grooming => const TimeOfDay(hour: 10, minute: 0),
+        BarkKind.appointment => const TimeOfDay(hour: 10, minute: 0),
       };
 
   List<String> get _ideas => switch (_kind) {
@@ -126,6 +131,7 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
             'Ear cleaning',
             'Teeth brushing',
           ],
+        BarkKind.appointment => const <String>[],
       };
 
   String get _titleLabel => switch (_kind) {
@@ -135,7 +141,22 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
         BarkKind.medicine => 'Medicine name',
         BarkKind.fleaTick => 'Treatment',
         BarkKind.grooming => 'Grooming type',
+        BarkKind.appointment => 'Appointment type',
       };
+
+  bool get _isAppointment => _kind == BarkKind.appointment;
+
+  int _calendarMonthsForRepeat(int minutes) => switch (minutes) {
+        43200 => 1,
+        129600 => 3,
+        259200 => 6,
+        525600 => 12,
+        _ => 0,
+      };
+
+  List<String> get _appointmentReasons => _appointmentType == 'Grooming'
+      ? const ['Bath', 'Haircut / trim', 'Nail trimming', 'Ear cleaning', 'Teeth cleaning', 'Full grooming', 'Other']
+      : const ['Wellness checkup', 'Vaccination', 'Deworming', 'Dental checkup', 'Follow-up visit', 'Other'];
 
   void _setKind(BarkKind k) {
     setState(() {
@@ -145,6 +166,8 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
       _date = DateUtils.dateOnly(DateTime.now());
       _time = _defaultTime(k);
       _repeat = repeatOptions[k]!.first.$2;
+      _appointmentType = 'Grooming';
+      _appointmentReason = '';
     });
   }
 
@@ -159,14 +182,13 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
   Future<void> _pickDate() async {
     final now = DateTime.now();
     final isFlea = _kind == BarkKind.fleaTick;
+    final isAppointment = _isAppointment;
     final d = await showDatePicker(
       context: context,
       initialDate: _date,
-      firstDate: isFlea
-          ? now.subtract(const Duration(days: 365))
-          : DateUtils.dateOnly(now),
-      lastDate: isFlea ? now : now.add(const Duration(days: 730)),
-      helpText: isFlea ? 'Last treated date' : 'Reminder date',
+      firstDate: isFlea ? now.subtract(const Duration(days: 365)) : DateUtils.dateOnly(now),
+      lastDate: isFlea ? now : now.add(Duration(days: isAppointment ? 365 * 5 : 730)),
+      helpText: isFlea ? 'Last treated date' : isAppointment ? 'Appointment date' : 'Reminder date',
     );
     if (d != null && mounted) setState(() => _date = d);
   }
@@ -181,6 +203,11 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
       final days = target.difference(now).inDays;
       if (days <= 0) return 'Treatment due today';
       return 'Next treatment in $days ${days == 1 ? "day" : "days"}';
+    }
+
+    if (_isAppointment) {
+      final scheduled = DateTime(_date.year, _date.month, _date.day, _time.hour, _time.minute);
+      return 'Appointment · ${fmtDate(scheduled)} at ${fmtTime(context, scheduled)}';
     }
 
     final isSameMinuteAsNow = DateUtils.isSameDay(_date, now) &&
@@ -309,16 +336,36 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
   }
 
   void _save() {
-    final title = _title.text.trim();
-    if (title.isEmpty) {
+    final title = _isAppointment
+        ? '${_appointmentType}: $_appointmentReason'
+        : _title.text.trim();
+    if (_isAppointment && _appointmentReason.isEmpty) {
+      setState(() => _error = 'Choose an appointment service');
+      return;
+    }
+    if (!_isAppointment && title.isEmpty) {
       setState(() => _error = 'Please fill this in');
       return;
     }
     final isFlea = _kind == BarkKind.fleaTick;
+    final repeatMonths = _isAppointment ? _calendarMonthsForRepeat(_repeat) : 0;
     final now = DateTime.now();
 
     DateTime due;
-    if (isFlea) {
+    if (_isAppointment) {
+      due = DateTime(_date.year, _date.month, _date.day, _time.hour, _time.minute);
+      if (due.isBefore(now)) {
+        if (_repeat <= 0) {
+          showToast(context, 'Choose a future appointment date and time.');
+          return;
+        }
+        while (due.isBefore(now)) {
+          due = repeatMonths > 0
+              ? addCalendarMonths(due, repeatMonths)
+              : due.add(Duration(minutes: _repeat));
+        }
+      }
+    } else if (isFlea) {
       due = DateTime(
         _date.year,
         _date.month,
@@ -369,6 +416,9 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
         due: due,
         repeatDays: _repeat ~/ 1440,
         repeatMinutes: _repeat,
+        repeatMonths: repeatMonths,
+        appointmentType: _appointmentType,
+        appointmentReason: _appointmentReason,
         alarm: _alarm,
         reminderMode: _mode,
         soundName: _sound,
@@ -419,7 +469,27 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 1. Sleek Time Display Card
-              if (!isFlea) ...[
+              if (_isAppointment) ...[
+                InkWell(
+                  onTap: _pickDate,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                    decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(20)),
+                    child: Row(children: [
+                      const Icon(Icons.calendar_month_rounded, size: 20, color: accentPurple),
+                      const SizedBox(width: 12),
+                      Text('Appointment date', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: textFg)),
+                      const Spacer(),
+                      Text(fmtDate(_date), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: accentPurple)),
+                      const SizedBox(width: 6),
+                      Icon(Icons.chevron_right_rounded, size: 20, color: textMuted),
+                    ]),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (!isFlea && !_isAppointment) ...[
                 Container(
                   height: 184,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -455,7 +525,8 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
                   ),
                 ),
                 const SizedBox(height: 14),
-              ] else ...[
+              ],
+              if (isFlea) ...[
                 // Flea & tick last treated date
                 InkWell(
                   onTap: _pickDate,
@@ -532,6 +603,25 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
               ),
               const SizedBox(height: 14),
 
+              if (_isAppointment) ...[
+                Container(
+                  height: 184,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? const Color(0xFF334354) : AppColors.line)),
+                  child: CupertinoTheme(
+                    data: CupertinoThemeData(brightness: isDark ? Brightness.dark : Brightness.light, primaryColor: accentPurple, textTheme: CupertinoTextThemeData(dateTimePickerTextStyle: TextStyle(color: textFg, fontSize: 26))),
+                    child: CupertinoDatePicker(
+                      mode: CupertinoDatePickerMode.time,
+                      use24hFormat: false,
+                      minuteInterval: 1,
+                      initialDateTime: DateTime(2020, 1, 1, _time.hour, _time.minute),
+                      onDateTimeChanged: (value) => setState(() => _time = TimeOfDay.fromDateTime(value)),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+
               // 3. Pet, Type, Title & Suggestions Card
               Container(
                 padding: const EdgeInsets.all(18),
@@ -570,7 +660,7 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
                               dropdownColor: cardBg,
                               icon: Icon(Icons.arrow_drop_down_rounded, color: textMuted),
                               items: [
-                                for (final kind in BarkKind.values)
+                                for (final kind in BarkKind.values.where((kind) => kind != BarkKind.grooming))
                                   DropdownMenuItem(
                                     value: kind,
                                     child: Text(
@@ -592,6 +682,44 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
                       ],
                     ),
                     const Divider(height: 20),
+                    if (_isAppointment) ...[
+                      DropdownButtonFormField<String>(
+                        value: _appointmentType,
+                        decoration: const InputDecoration(labelText: 'Appointment category'),
+                        items: const [
+                          DropdownMenuItem(value: 'Grooming', child: Text('Grooming')),
+                          DropdownMenuItem(value: 'Vet', child: Text('Vet')),
+                        ],
+                        onChanged: (value) => setState(() {
+                          if (value == null) return;
+                          _appointmentType = value;
+                          _appointmentReason = '';
+                          _title.clear();
+                        }),
+                      ),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        value: _appointmentReasons.contains(_appointmentReason)
+                            ? _appointmentReason
+                            : null,
+                        decoration: InputDecoration(
+                          labelText: _appointmentType == 'Grooming'
+                              ? 'Grooming service'
+                              : 'Veterinary appointment',
+                          errorText: _error,
+                        ),
+                        items: [
+                          for (final reason in _appointmentReasons)
+                            DropdownMenuItem(value: reason, child: Text(reason)),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _appointmentReason = value ?? '';
+                          _title.text = value ?? '';
+                          _error = null;
+                        }),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     // For which pet dropdown
                     Row(
                       children: [
@@ -640,7 +768,7 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
                     const SizedBox(height: 14),
 
                     // Quick suggestions
-                    if (_ideas.isNotEmpty) ...[
+                    if (!_isAppointment && _ideas.isNotEmpty) ...[
                       Text(
                         'Suggestions',
                         style: TextStyle(
@@ -688,7 +816,7 @@ class _BarkifyReminderEditPageState extends State<BarkifyReminderEditPage> {
                     ],
 
                     // Title input
-                    TextField(
+                    if (!_isAppointment) TextField(
                       controller: _title,
                       textCapitalization: TextCapitalization.sentences,
                       style: TextStyle(color: textFg, fontSize: 15, fontWeight: FontWeight.w600),

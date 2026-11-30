@@ -434,8 +434,8 @@ class CalEvent {
   }) : id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 }
 
-/// Barkify reminders: activities, feeding schedules, water checks, medicine alarms, flea/tick, grooming.
-enum BarkKind { activity, feeding, water, medicine, fleaTick, grooming }
+/// Barkify reminders include scheduled pet appointments.
+enum BarkKind { activity, feeding, water, medicine, fleaTick, grooming, appointment }
 
 String barkLabel(BarkKind k) => switch (k) {
   BarkKind.activity => 'Activity',
@@ -444,6 +444,7 @@ String barkLabel(BarkKind k) => switch (k) {
   BarkKind.medicine => 'Medicine',
   BarkKind.fleaTick => 'Flea & tick',
   BarkKind.grooming => 'Grooming',
+  BarkKind.appointment => 'Appointment',
 };
 
 const standardAlarmSounds = <(String, String)>[
@@ -535,6 +536,7 @@ IconData barkIcon(BarkKind k) => switch (k) {
   BarkKind.medicine => Icons.medication_rounded,
   BarkKind.fleaTick => Icons.bug_report_rounded,
   BarkKind.grooming => Icons.content_cut_rounded,
+  BarkKind.appointment => Icons.event_available_rounded,
 };
 
 Color barkColor(BarkKind k) => switch (k) {
@@ -544,6 +546,7 @@ Color barkColor(BarkKind k) => switch (k) {
   BarkKind.medicine => AppColors.apptDot,
   BarkKind.fleaTick => const Color(0xFFE57373),
   BarkKind.grooming => const Color(0xFF9575CD),
+  BarkKind.appointment => AppColors.apptDot,
 };
 
 /// Repeat choices use minutes so sub-day schedules remain distinct.
@@ -583,6 +586,15 @@ const repeatOptions = <BarkKind, List<(String, int)>>{
     ('Monthly', 43200),
     ('Every 2 months', 86400),
   ],
+  BarkKind.appointment: [
+    ('Once', 0),
+    ('Weekly', 10080),
+    ('Every 2 weeks', 20160),
+    ('Monthly', 43200),
+    ('Every 3 months', 129600),
+    ('Every 6 months', 259200),
+    ('Yearly', 525600),
+  ],
 };
 
 String repeatText(int days) => switch (days) {
@@ -594,6 +606,8 @@ String repeatText(int days) => switch (days) {
   30 => 'Monthly',
   60 => 'Every 2 months',
   90 => 'Every 3 months',
+  180 => 'Every 6 months',
+  365 => 'Yearly',
   _ => 'Every $days days',
 };
 
@@ -608,8 +622,18 @@ String repeatMinutesText(int minutes) => switch (minutes) {
   43200 => 'Monthly',
   86400 => 'Every 2 months',
   129600 => 'Every 3 months',
+  259200 => 'Every 6 months',
+  525600 => 'Yearly',
   _ => 'Every $minutes minutes',
 };
+
+DateTime addCalendarMonths(DateTime date, int months) {
+  final monthIndex = date.year * 12 + date.month - 1 + months;
+  final year = monthIndex ~/ 12;
+  final month = monthIndex % 12 + 1;
+  final day = date.day.clamp(1, DateUtils.getDaysInMonth(year, month)).toInt();
+  return DateTime(year, month, day, date.hour, date.minute);
+}
 
 class BarkItem {
   final String id;
@@ -619,6 +643,9 @@ class BarkItem {
   DateTime due; // next time it is due
   int repeatDays; // 0 = one time
   int repeatMinutes;
+  int repeatMonths;
+  String appointmentType;
+  String appointmentReason;
   bool alarm; // reminder on / off
   String reminderMode;
   String soundName;
@@ -635,6 +662,9 @@ class BarkItem {
     required this.due,
     this.repeatDays = 0,
     int? repeatMinutes,
+    this.repeatMonths = 0,
+    this.appointmentType = 'Grooming',
+    this.appointmentReason = '',
     this.alarm = true,
     this.reminderMode = 'alarm',
     this.soundName = 'default',
@@ -834,6 +864,7 @@ class AppState extends ChangeNotifier {
   bool darkMode = false;
   bool remindAppointments = true;
   bool remindActivities = true;
+  bool sellerMessageNotifications = true;
   bool remindBirthdays = true;
   String weightUnit = 'kg';
   String defaultReminderMode = 'alarm';
@@ -845,6 +876,7 @@ class AppState extends ChangeNotifier {
   final List<CalEvent> events = [];
   final List<Post> posts = [];
   final List<BarkItem> barkItems = [];
+  final List<Map<String, dynamic>> walkHistory = [];
   List<Map<String, String>> customUploadedSounds = [];
   List<Map<String, String>> customRecordedSounds = [];
 
@@ -891,8 +923,30 @@ class AppState extends ChangeNotifier {
         final localData = Map<String, dynamic>.from(
           cached!['accountData'] as Map,
         );
+        localData['addresses'] ??= data['addresses'] ?? [];
+        localData['orders'] ??= data['orders'] ?? [];
+        localData['walkHistory'] ??= data['walkHistory'] ?? [];
         await UserDataApi().save(localData);
         data = localData;
+      } else if (cached?['accountData'] is Map<String, dynamic>) {
+        final localData = Map<String, dynamic>.from(cached!['accountData'] as Map);
+        final localAddresses = localData['addresses'];
+        final localOrders = localData['orders'];
+        final localWalkHistory = localData['walkHistory'];
+        var recoveredLocalData = false;
+        if ((data['addresses'] as List? ?? []).isEmpty && localAddresses is List && localAddresses.isNotEmpty) {
+          data['addresses'] = localAddresses;
+          recoveredLocalData = true;
+        }
+        if ((data['orders'] as List? ?? []).isEmpty && localOrders is List && localOrders.isNotEmpty) {
+          data['orders'] = localOrders;
+          recoveredLocalData = true;
+        }
+        if ((data['walkHistory'] as List? ?? []).isEmpty && localWalkHistory is List && localWalkHistory.isNotEmpty) {
+          data['walkHistory'] = localWalkHistory;
+          recoveredLocalData = true;
+        }
+        if (recoveredLocalData) await UserDataApi().save(data);
       }
       await saveLocalAccount(uid, {
         'accountData': data,
@@ -968,12 +1022,18 @@ class AppState extends ChangeNotifier {
             .map(
               (r) => BarkItem(
                 id: r['id'] as String?,
-                kind: BarkKind.values.byName(r['kind'] as String),
+                kind: r['kind'] == 'grooming'
+                    ? BarkKind.appointment
+                    : BarkKind.values.byName(r['kind'] as String),
                 title: r['title'] as String,
                 pet: r['pet'] as String? ?? '',
                 due: DateTime.parse(r['due'] as String),
                 repeatDays: (r['repeatDays'] as num?)?.toInt() ?? 0,
                 repeatMinutes: (r['repeatMinutes'] as num?)?.toInt(),
+                repeatMonths: (r['repeatMonths'] as num?)?.toInt() ?? 0,
+                appointmentType: r['appointmentType'] as String? ?? 'Grooming',
+                appointmentReason: r['appointmentReason'] as String? ??
+                    (r['kind'] == 'grooming' ? r['title'] as String? ?? '' : ''),
                 alarm: r['alarm'] != 0 && r['alarm'] != false,
                 reminderMode: r['reminderMode'] as String? ?? 'alarm',
                 soundName: r['soundName'] as String? ?? 'default',
@@ -1033,6 +1093,39 @@ class AppState extends ChangeNotifier {
             )
             .toList(),
       );
+    savedDeliveryAddresses
+      ..clear()
+      ..addAll((data['addresses'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(DeliveryAddress.fromJson));
+    defaultDeliveryAddressIndex = savedDeliveryAddresses.indexWhere(
+      (address) => (data['addresses'] as List? ?? []).whereType<Map>().any(
+        (row) => row['id'] == address.id &&
+            (row['isDefault'] == true || row['isDefault'] == 1),
+      ),
+    );
+    selectedDeliveryAddressIndex = defaultDeliveryAddressIndex;
+    if (defaultDeliveryAddressIndex >= 0) {
+      final address = savedDeliveryAddresses[defaultDeliveryAddressIndex];
+      activeDeliveryAddress
+        ..recipientName = address.recipientName
+        ..phoneNumber = address.phoneNumber
+        ..streetAddress = address.streetAddress
+        ..city = address.city
+        ..postalCode = address.postalCode
+        ..deliveryNotes = address.deliveryNotes
+        ..label = address.label;
+    }
+    globalGoodiesOrders
+      ..clear()
+      ..addAll((data['orders'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(GoodiesOrder.fromJson));
+    walkHistory
+      ..clear()
+      ..addAll((data['walkHistory'] as List? ?? []).whereType<Map>().map(
+        (walk) => Map<String, dynamic>.from(walk),
+      ));
     final prefs = data['settings'] as Map<String, dynamic>?;
     if (prefs != null) {
       remindAppointments =
@@ -1040,6 +1133,8 @@ class AppState extends ChangeNotifier {
       remindActivities =
           prefs['activities'] != 0 && prefs['activities'] != false;
       remindBirthdays = prefs['birthdays'] != 0 && prefs['birthdays'] != false;
+      sellerMessageNotifications = prefs['sellerMessageNotifications'] != false &&
+          prefs['sellerMessageNotifications'] != 0;
       trustedVetName = prefs['trustedVetName'] as String? ?? '';
       trustedVetPhone = prefs['trustedVetPhone'] as String? ?? '';
       darkMode = prefs['darkMode'] == true || prefs['darkMode'] == 1;
@@ -1129,6 +1224,9 @@ class AppState extends ChangeNotifier {
               'due': r.due.toIso8601String(),
               'repeatDays': r.repeatDays,
               'repeatMinutes': r.repeatMinutes,
+              'repeatMonths': r.repeatMonths,
+              'appointmentType': r.appointmentType,
+              'appointmentReason': r.appointmentReason,
               'alarm': r.alarm,
               'reminderMode': r.reminderMode,
               'soundName': r.soundName,
@@ -1141,6 +1239,37 @@ class AppState extends ChangeNotifier {
           .toList(),
       'customUploadedSounds': customUploadedSounds,
       'customRecordedSounds': customRecordedSounds,
+      'addresses': savedDeliveryAddresses.asMap().entries
+          .map((entry) => entry.value.toJson(
+                isDefault: entry.key == defaultDeliveryAddressIndex,
+              ))
+          .toList(),
+      'orders': globalGoodiesOrders.take(40).map((order) => {
+        'id': order.id,
+        'createdAt': order.orderDate.toIso8601String(),
+        'status': order.status.name.replaceAllMapped(RegExp(r'[A-Z]'), (m) => '_${m[0]!.toLowerCase()}'),
+        'sellerName': order.sellerName,
+        'shopId': order.items.isNotEmpty ? order.items.first.shopId : 'daily-tail-haven',
+        'subtotal': order.subtotal,
+        'shippingFee': order.shippingFee,
+        'discount': order.discount,
+        'totalAmount': order.totalAmount,
+        'paymentMethod': order.paymentMethod,
+        'deliveryAddress': order.address.fullAddress,
+        'buyerName': order.address.recipientName,
+        'buyerPhone': order.address.phoneNumber,
+        'deliveryInstructions': order.address.deliveryNotes,
+        'trackingNumber': order.trackingNumber,
+        'items': order.items.map((item) => {
+          'productId': item.productId,
+          'shopId': item.shopId,
+          'name': item.name,
+          'packageSize': item.packageSize,
+          'price': item.price,
+          'quantity': item.quantity,
+        }).toList(),
+      }).toList(),
+      'walkHistory': walkHistory.take(20).toList(),
       'events': events
           .map(
             (e) => {
@@ -1157,6 +1286,7 @@ class AppState extends ChangeNotifier {
         'appointments': remindAppointments,
         'activities': remindActivities,
         'birthdays': remindBirthdays,
+        'sellerMessageNotifications': sellerMessageNotifications,
         'trustedVetName': trustedVetName,
         'trustedVetPhone': trustedVetPhone,
         'darkMode': darkMode,
@@ -1358,6 +1488,9 @@ class AppState extends ChangeNotifier {
       due: updated.due,
       repeatDays: updated.repeatDays,
       repeatMinutes: updated.repeatMinutes,
+      repeatMonths: updated.repeatMonths,
+      appointmentType: updated.appointmentType,
+      appointmentReason: updated.appointmentReason,
       alarm: updated.alarm,
       reminderMode: updated.reminderMode,
       soundName: updated.soundName,
@@ -1414,7 +1547,15 @@ class AppState extends ChangeNotifier {
       barkItems.remove(b);
       ReminderNotifications.instance.cancel(notificationIdFor(b.id));
     } else {
-      b.due = now.add(Duration(minutes: b.repeatMinutes));
+      if (b.repeatMonths > 0) {
+        var next = b.due;
+        do {
+          next = addCalendarMonths(next, b.repeatMonths);
+        } while (!next.isAfter(now));
+        b.due = next;
+      } else {
+        b.due = now.add(Duration(minutes: b.repeatMinutes));
+      }
       if (b.alarm)
         ReminderNotifications.instance.schedule(
           id: notificationIdFor(b.id),
@@ -1684,7 +1825,7 @@ const pawsialSection = AppSection(
 
 const barkifySection = AppSection(
   'Barkify',
-  'Reminders, feeding, water & AI',
+  'Reminders, appointments & pet care',
   Icons.notifications_active_rounded,
   asset: 'assets/icons/barkify.png',
   assetDark: 'assets/icons/barkify_dm.png',
@@ -1735,6 +1876,7 @@ const petShopSection = AppSection(
   'Products for pets',
   Icons.shopping_bag_rounded,
   asset: 'assets/icons/pet_shop.png',
+  assetDark: 'assets/icons/pet_shop_dm.png',
 );
 
 /// Side menu feature order (Pawsial remains hidden from navigation)
@@ -2017,12 +2159,14 @@ class _SignedInHomeState extends State<_SignedInHome> with WidgetsBindingObserve
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    GoodiesSellerMessageMonitor.start();
     _loadProfile();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    GoodiesSellerMessageMonitor.stop();
     super.dispose();
   }
 
@@ -6639,6 +6783,17 @@ class SettingsPage extends StatelessWidget {
                   appState.persistAccountData();
                 },
               ),
+              SwitchListTile(
+                secondary: const Icon(Icons.chat_bubble_outline_rounded),
+                title: const Text('Seller messages'),
+                subtitle: const Text('Show a notification when a seller replies'),
+                value: appState.sellerMessageNotifications,
+                onChanged: (value) {
+                  appState.sellerMessageNotifications = value;
+                  appState.changed();
+                  appState.persistAccountData();
+                },
+              ),
             ]),
             _SettingsGroup('Units', [
               ListTile(
@@ -7421,28 +7576,26 @@ class BarkifyPage extends StatefulWidget {
 }
 
 class _BarkifyPageState extends State<BarkifyPage> {
-  int _tab = 0; // 0 alerts, 1 activities, 2 feeding, 3 water, 4 medicine, 5 flea & tick, 6 grooming, 7 Barkify AI
+  int _tab = 0; // Alerts, activities, feeding, water, medicine, flea & tick, grooming
   Timer? _timer;
 
   static const _tabs = [
     'Alerts',
+    'Appointments',
     'Activities',
     'Feeding',
     'Water',
     'Medicine',
     'Flea & tick',
-    'Grooming',
-    'Barkify AI',
   ];
   static const _tabKinds = <BarkKind?>[
     null,
+    BarkKind.appointment,
     BarkKind.activity,
     BarkKind.feeding,
     BarkKind.water,
     BarkKind.medicine,
     BarkKind.fleaTick,
-    BarkKind.grooming,
-    null,
   ];
 
   @override
@@ -7573,19 +7726,17 @@ class _BarkifyPageState extends State<BarkifyPage> {
 
     return Scaffold(
       appBar: tailAppBar('Barkify'),
-      floatingActionButton: _tab != 7
-          ? FloatingActionButton.extended(
-              onPressed: _add,
-              backgroundColor: AppColors.blue,
-              foregroundColor: AppColors.ink,
-              elevation: 0,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text(
-                'Add reminder',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            )
-          : null,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _add,
+        backgroundColor: AppColors.blue,
+        foregroundColor: AppColors.ink,
+        elevation: 0,
+        icon: const Icon(Icons.add_rounded),
+        label: const Text(
+          'Add reminder',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+      ),
       body: ListenableBuilder(
         listenable: appState,
         builder: (context, _) {
@@ -7626,10 +7777,6 @@ class _BarkifyPageState extends State<BarkifyPage> {
                     b.kind == BarkKind.medicine && b.due.isBefore(endOfToday),
               )
               .length;
-
-          if (_tab == 7) {
-            return _buildAiAssistantView(isDark);
-          }
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 96),
@@ -7685,15 +7832,11 @@ class _BarkifyPageState extends State<BarkifyPage> {
                       _Pill(
                         label: i == 0
                             ? '${_tabs[i]} (${attention.length})'
-                            : (i == 7
-                                  ? '✨ ${_tabs[i]}'
-                                  : '${_tabs[i]} (${all.where((b) => b.kind == _tabKinds[i]).length})'),
+                            : '${_tabs[i]} (${all.where((b) => b.kind == _tabKinds[i]).length})',
                         selected: _tab == i,
                         color: i == 0
                             ? AppColors.sand
-                            : (i == 7
-                                  ? AppColors.blue
-                                  : barkColor(_tabKinds[i]!).withAlpha(90)),
+                            : barkColor(_tabKinds[i]!).withAlpha(90),
                         onTap: () => setState(() => _tab = i),
                       ),
                   ],
@@ -7753,173 +7896,6 @@ class _BarkifyPageState extends State<BarkifyPage> {
       ),
     );
   }
-
-  Widget _buildAiAssistantView(bool isDark) {
-    final pet = appState.active;
-    final questions = [
-      'Can ${pet.name} eat pumpkin or salmon oil?',
-      'How much water should ${pet.name} drink daily?',
-      '${pet.name} skipped breakfast today, should I be concerned?',
-      'How to tell if ${pet.name} has fleas or tick bites?',
-    ];
-
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
-      children: [
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1E2632) : AppColors.blueSoft,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: AppColors.blue),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: AppColors.blue,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Icon(
-                      Icons.psychology_rounded,
-                      color: AppColors.ink,
-                      size: 26,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Barkify Pet AI Advisor',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        Text(
-                          'Instant pet symptom, feeding & care guidance',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isDark ? Colors.white70 : AppColors.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Barkify uses veterinary guidelines to triage common symptoms, evaluate meal safety, and recommend whether your pet needs immediate vet care or home monitoring.',
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.4,
-                  color: isDark ? Colors.white70 : AppColors.ink,
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 20),
-        const Text(
-          'Quick Veterinary Questions',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 10),
-
-        for (final q in questions)
-          Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1A212B) : Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: isDark ? const Color(0xFF283241) : AppColors.line,
-              ),
-            ),
-            child: ListTile(
-              leading: const Icon(
-                Icons.help_outline_rounded,
-                color: AppColors.goalDot,
-              ),
-              title: Text(
-                q,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              trailing: const Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 14,
-                color: AppColors.muted,
-              ),
-              onTap: () {
-                showDialog<void>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Row(
-                      children: [
-                        Icon(
-                          Icons.verified_rounded,
-                          color: AppColors.goalDot,
-                          size: 22,
-                        ),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Barkify AI Guidance',
-                            style: TextStyle(fontSize: 16),
-                          ),
-                        ),
-                      ],
-                    ),
-                    content: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Q: $q',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                            ),
-                          ),
-                          const Divider(height: 16),
-                          Text(
-                            'Vet Advice for ${pet.name} (${pet.breed}):\n\n'
-                            '• Safety: Yes, pure pumpkin puree (1 tbsp) and salmon oil (1 tsp) are safe and provide dietary fiber and omega-3s.\n'
-                            '• Water Intake: Pets need ~50-60ml of water per kg of body weight daily. Monitor hydration using skin elasticity.\n'
-                            '• Skipped Meals: One skipped meal is common, but ensure they drink water. If lethargic or vomiting occurs, visit a vet within 24 hours.\n\n'
-                            'Barkify Emergency Rule: If your pet displays pale gums, difficulty breathing, or severe abdominal pain, seek emergency care immediately.',
-                            style: const TextStyle(fontSize: 13, height: 1.4),
-                          ),
-                        ],
-                      ),
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Understood'),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-      ],
-    );
-  }
 }
 
 class _BarkCard extends StatelessWidget {
@@ -7934,6 +7910,7 @@ class _BarkCard extends StatelessWidget {
     BarkKind.medicine => 'Mark as given',
     BarkKind.fleaTick => 'Mark as treated',
     BarkKind.grooming => 'Mark as done',
+    BarkKind.appointment => 'Mark as completed',
   };
 
   @override
@@ -7996,7 +7973,9 @@ class _BarkCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${item.pet} · ${repeatMinutesText(item.repeatMinutes)}',
+                        item.kind == BarkKind.appointment
+                            ? '${item.appointmentType} · ${item.pet} · ${repeatMinutesText(item.repeatMinutes)}'
+                            : '${item.pet} · ${repeatMinutesText(item.repeatMinutes)}',
                         style: TextStyle(
                           fontSize: 12,
                           color: isDark

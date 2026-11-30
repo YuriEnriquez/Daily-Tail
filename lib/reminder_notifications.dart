@@ -288,6 +288,37 @@ class ReminderNotifications {
     );
   }
 
+  Future<void> showSellerMessage({
+    required String shopId,
+    required String shopName,
+    required String message,
+  }) async {
+    if (kIsWeb || !await notificationsEnabled()) return;
+    final id = notificationIdFor('seller-message-$shopId');
+    await _plugin.show(
+      id: id,
+      title: shopName,
+      body: message,
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'seller_messages',
+          'Seller messages',
+          channelDescription: 'New replies from Goodies sellers',
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+        iOS: DarwinNotificationDetails(),
+      ),
+      payload: 'shop:$shopId',
+    );
+  }
+
+  Future<void> clearSellerMessage(String shopId) async {
+    if (kIsWeb) return;
+    await initialize();
+    await _plugin.cancel(id: notificationIdFor('seller-message-$shopId'));
+  }
+
   Future<List<String>> takePendingAlarmCompletions() async {
     if (kIsWeb) return const [];
     try {
