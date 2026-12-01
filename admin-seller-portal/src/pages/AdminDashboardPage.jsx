@@ -55,6 +55,82 @@ const NAV_TITLES = {
   applications: 'Seller Applications',
 };
 
+function buildRevenuePoints(rows = []) {
+  const valuesByDay = new Map(rows.map((row) => [row.day, Number(row.revenue) || 0]));
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  return Array.from({ length: 14 }, (_, index) => {
+    const date = new Date(today);
+    date.setUTCDate(today.getUTCDate() - 13 + index);
+    const day = date.toISOString().slice(0, 10);
+    return { day, revenue: valuesByDay.get(day) ?? 0 };
+  });
+}
+
+function RevenueLineChart({ rows }) {
+  if (!rows.length) {
+    return <div className="sf-empty">No successful-delivery revenue in the last 14 days.</div>;
+  }
+
+  const points = buildRevenuePoints(rows);
+  const maxRevenue = Math.max(1, ...points.map((point) => point.revenue));
+  const yMaximum = Math.ceil(maxRevenue / 100) * 100 || 100;
+  const width = 680;
+  const height = 250;
+  const left = 68;
+  const right = 18;
+  const top = 20;
+  const bottom = 44;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const coordinates = points.map((point, index) => ({
+    ...point,
+    x: left + (index / (points.length - 1)) * plotWidth,
+    y: top + plotHeight - (point.revenue / yMaximum) * plotHeight,
+  }));
+  const linePoints = coordinates.map(({ x, y }) => `${x},${y}`).join(' ');
+  const labelIndexes = [0, 3, 6, 9, 13];
+
+  return (
+    <div className="sf-revenue-chart-wrap">
+      <svg
+        className="sf-revenue-chart"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label="Successful delivery revenue by day for the last 14 days"
+      >
+        <title>Successful delivery revenue over the last 14 days</title>
+        {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+          const y = top + plotHeight * (1 - ratio);
+          const value = yMaximum * ratio;
+          return (
+            <g key={ratio}>
+              <line x1={left} x2={width - right} y1={y} y2={y} className="sf-revenue-gridline" />
+              <text x={left - 10} y={y + 4} textAnchor="end" className="sf-revenue-axis-label">
+                ₱{Math.round(value).toLocaleString()}
+              </text>
+            </g>
+          );
+        })}
+        <polyline points={linePoints} className="sf-revenue-line" />
+        {coordinates.map((point) => (
+          <circle key={point.day} cx={point.x} cy={point.y} r="3.5" className="sf-revenue-point">
+            <title>{point.day}: ₱{point.revenue.toFixed(2)}</title>
+          </circle>
+        ))}
+        {labelIndexes.map((index) => {
+          const point = coordinates[index];
+          return (
+            <text key={point.day} x={point.x} y={height - 12} textAnchor="middle" className="sf-revenue-axis-label">
+              {point.day.slice(5).replace('-', '/')}
+            </text>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export default function AdminDashboardPage({
   user,
   portalAccount,
@@ -289,6 +365,10 @@ export default function AdminDashboardPage({
         const metrics = overview?.metrics || {};
         const categories = overview?.categories || [];
         const maxCategoryCount = Math.max(1, ...categories.map((c) => c.count));
+        const categoryColumns = Array.from(
+          { length: Math.ceil(categories.length / 5) },
+          (_, index) => categories.slice(index * 5, index * 5 + 5),
+        );
         const shops = (overview?.shops || []).filter(
           (s) =>
             !q ||
@@ -364,53 +444,42 @@ export default function AdminDashboardPage({
             <section className="sf-grid-2">
               <div className="sf-panel">
                 <div className="sf-panel-head">
-                  <h2>Catalog Distribution by Category</h2>
-                  <p>Products stored across all Goodies shops</p>
+                  <h2>Revenue Over Time</h2>
+                  <p>Successful deliveries · last 14 days</p>
                 </div>
-                {categories.length === 0 ? (
-                  <div className="sf-empty">No catalog data yet.</div>
-                ) : (
-                  <div className="sf-bars">
-                    {categories.map((cat) => (
-                      <div key={cat.name} className="sf-bar-row">
-                        <div className="sf-bar-meta">
-                          <span>{cat.name}</span>
-                          <strong>{cat.count}</strong>
-                        </div>
-                        <div className="sf-bar-track">
-                          <div
-                            className="sf-bar-fill"
-                            style={{
-                              width: `${Math.round((cat.count / maxCategoryCount) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <RevenueLineChart rows={overview?.revenueTrend || []} />
               </div>
 
               <div className="sf-panel">
                 <div className="sf-panel-head">
-                  <h2>Recent Portal Logins</h2>
-                  <p>Recorded in D1 `portal_login_logs`</p>
+                  <h2>Catalog Distribution by Category</h2>
+                  <p>Products stored across all Goodies shops · five per column</p>
                 </div>
-                {recentLogins.length === 0 ? (
-                  <div className="sf-empty">No portal logins recorded yet.</div>
+                {categoryColumns.length === 0 ? (
+                  <div className="sf-empty">No catalog data yet.</div>
                 ) : (
-                  <div className="sf-activity-list">
-                    {recentLogins.map((log) => (
-                      <div key={log.id} className="sf-activity-item">
-                        <span
-                          className={`sf-dot ${log.portal === 'admin' ? 'peach' : 'blue'}`}
-                        />
-                        <div className="sf-activity-body">
-                          <strong>{log.email}</strong>
-                          <span>
-                            {log.portal.toUpperCase()} ·{' '}
-                            {new Date(log.loggedInAt).toLocaleString()}
-                          </span>
+                  <div className="sf-category-columns">
+                    {categoryColumns.map((column, columnIndex) => (
+                      <div className="sf-category-column" key={columnIndex}>
+                        <div className="sf-category-column-heading">
+                          <strong>{columnIndex + 1}</strong>
+                          <span>Categories {columnIndex * 5 + 1}–{columnIndex * 5 + column.length}</span>
+                        </div>
+                        <div className="sf-bars">
+                          {column.map((cat) => (
+                            <div key={cat.name} className="sf-bar-row">
+                              <div className="sf-bar-meta">
+                                <span title={cat.name}>{cat.name}</span>
+                                <strong>{cat.count}</strong>
+                              </div>
+                              <div className="sf-bar-track">
+                                <div
+                                  className="sf-bar-fill"
+                                  style={{ width: `${Math.round((cat.count / maxCategoryCount) * 100)}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     ))}
@@ -458,6 +527,31 @@ export default function AdminDashboardPage({
                   </tbody>
                 </table>
               </div>
+            </section>
+
+            <section className="sf-panel">
+              <div className="sf-panel-head">
+                <h2>Recent Portal Logins</h2>
+                <p>Recorded in D1 `portal_login_logs`</p>
+              </div>
+              {recentLogins.length === 0 ? (
+                <div className="sf-empty">No portal logins recorded yet.</div>
+              ) : (
+                <div className="sf-activity-list">
+                  {recentLogins.map((log) => (
+                    <div key={log.id} className="sf-activity-item">
+                      <span className={`sf-dot ${log.portal === 'admin' ? 'peach' : 'blue'}`} />
+                      <div className="sf-activity-body">
+                        <strong>{log.email}</strong>
+                        <span>
+                          {log.portal.toUpperCase()} ·{' '}
+                          {new Date(log.loggedInAt).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           </>
         );

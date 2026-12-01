@@ -1114,7 +1114,9 @@ class AppState extends ChangeNotifier {
         ..city = address.city
         ..postalCode = address.postalCode
         ..deliveryNotes = address.deliveryNotes
-        ..label = address.label;
+        ..label = address.label
+        ..latitude = address.latitude
+        ..longitude = address.longitude;
     }
     globalGoodiesOrders
       ..clear()
@@ -1256,6 +1258,8 @@ class AppState extends ChangeNotifier {
         'totalAmount': order.totalAmount,
         'paymentMethod': order.paymentMethod,
         'deliveryAddress': order.address.fullAddress,
+        'deliveryLatitude': order.address.latitude,
+        'deliveryLongitude': order.address.longitude,
         'buyerName': order.address.recipientName,
         'buyerPhone': order.address.phoneNumber,
         'deliveryInstructions': order.address.deliveryNotes,
@@ -1885,7 +1889,6 @@ final drawerSections = <AppSection>[
   nutritionSection,
   activitySection,
   findVetSection,
-  trustedVetSection,
   careBookSection,
   petShopSection,
 ];
@@ -1896,7 +1899,6 @@ const exploreSections = <AppSection>[
   nutritionSection,
   activitySection,
   findVetSection,
-  trustedVetSection,
   careBookSection,
   petShopSection,
 ];

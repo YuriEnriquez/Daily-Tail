@@ -1022,6 +1022,89 @@ body {
   gap: 12px;
 }
 
+.sf-category-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.sf-category-column {
+  min-width: 0;
+}
+
+.sf-category-column-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+  color: var(--dt-muted);
+  font-size: 11px;
+}
+
+.sf-category-column-heading strong {
+  display: inline-grid;
+  width: 21px;
+  height: 21px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--dt-blue);
+  color: var(--dt-ink);
+  font-size: 11px;
+}
+
+.sf-category-column .sf-bars {
+  gap: 10px;
+}
+
+.sf-category-column .sf-bar-meta {
+  gap: 5px;
+  font-size: 11px;
+}
+
+.sf-category-column .sf-bar-meta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sf-revenue-chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.sf-revenue-chart {
+  display: block;
+  width: 100%;
+  min-width: 420px;
+  height: auto;
+  overflow: visible;
+}
+
+.sf-revenue-gridline {
+  stroke: var(--dt-line);
+  stroke-width: 1;
+}
+
+.sf-revenue-axis-label {
+  fill: var(--dt-muted);
+  font-size: 11px;
+}
+
+.sf-revenue-line {
+  fill: none;
+  stroke: #14758a;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sf-revenue-point {
+  fill: var(--dt-card);
+  stroke: #14758a;
+  stroke-width: 2.5;
+}
+
 .sf-bar-row {
   display: flex;
   flex-direction: column;

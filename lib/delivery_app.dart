@@ -207,7 +207,9 @@ class _DeliveryCard extends StatelessWidget {
   const _DeliveryCard({required this.order, required this.api, required this.onChanged});
   Future<void> _beginDelivery(BuildContext context) async {
     try {
-      await api('/api/delivery/start', body: {'orderId': order['id']});
+      if (order['status'] != 'out_for_delivery') {
+        await api('/api/delivery/start', body: {'orderId': order['id']});
+      }
       await onChanged();
       if (!context.mounted) return;
       await Navigator.push(context, MaterialPageRoute(builder: (_) => _DeliveryMapPage(order: order, api: api, onChanged: onChanged)));
@@ -218,7 +220,11 @@ class _DeliveryCard extends StatelessWidget {
   Future<String?> _distanceFromDriver() => _distanceRequests.putIfAbsent(order['address'].toString(), () async {
         try {
           final here = await _currentDriverPosition();
-          final target = await _geocodeAddress(order['address'].toString());
+          final lat = (order['latitude'] as num?)?.toDouble();
+          final lon = (order['longitude'] as num?)?.toDouble();
+          final target = lat != null && lon != null
+              ? LatLng(lat, lon)
+              : await _geocodeAddress(order['address'].toString());
           if (here == null || target == null) return null;
           final km = const Distance().as(LengthUnit.Kilometer, LatLng(here.latitude, here.longitude), target);
           return km.toStringAsFixed(1);
@@ -241,7 +247,11 @@ class _DeliveryCard extends StatelessWidget {
       if ((order['proof'] ?? '').toString().startsWith('data:image/'))
         Padding(padding: const EdgeInsets.only(top: 10), child: Image.memory(base64Decode(order['proof'].toString().split(',').last), height: 180, fit: BoxFit.cover)),
       if (['ready_for_delivery','out_for_delivery'].contains(order['status'])) Wrap(spacing: 8, children: [
-        FilledButton.icon(onPressed: () => _beginDelivery(context), icon: const Icon(Icons.map), label: const Text('Start delivery')),
+        FilledButton.icon(
+          onPressed: () => _beginDelivery(context),
+          icon: Icon(order['status'] == 'out_for_delivery' ? Icons.play_arrow : Icons.map),
+          label: Text(order['status'] == 'out_for_delivery' ? 'Continue delivery' : 'Start delivery'),
+        ),
         if ((order['buyerPhone'] ?? '').toString().isNotEmpty) IconButton(onPressed: () => launchUrl(Uri(scheme: 'tel', path: order['buyerPhone'].toString())), icon: const Icon(Icons.call)),
         if ((order['buyerPhone'] ?? '').toString().isNotEmpty) IconButton(onPressed: () => launchUrl(Uri(scheme: 'sms', path: order['buyerPhone'].toString())), icon: const Icon(Icons.sms_outlined)),
       ]),
@@ -262,7 +272,16 @@ class _DeliveryMapPageState extends State<_DeliveryMapPage> {
   LatLng? destination;
   String? mapError;
   @override
-  void initState() { super.initState(); _geocode(); }
+  void initState() { super.initState(); _loadDestination(); }
+  Future<void> _loadDestination() async {
+    final lat = (widget.order['latitude'] as num?)?.toDouble();
+    final lon = (widget.order['longitude'] as num?)?.toDouble();
+    if (lat != null && lon != null && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      if (mounted) setState(() => destination = LatLng(lat, lon));
+      return;
+    }
+    await _geocode();
+  }
   Future<void> _geocode() async {
     try {
       final found = await _geocodeAddress(widget.order['address'].toString());

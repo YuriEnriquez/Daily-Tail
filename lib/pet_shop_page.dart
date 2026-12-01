@@ -4,6 +4,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'goodies_api.dart';
@@ -11,6 +14,7 @@ import 'main.dart';
 import 'user_data_api.dart';
 import 'reminder_notifications.dart';
 import 'philippine_localities.dart';
+import 'carto_config.dart';
 
 part 'goodies_services_pages.dart';
 
@@ -26,6 +30,8 @@ class DeliveryAddress {
   String postalCode;
   String deliveryNotes;
   String label; // 'Home', 'Work', 'Pet Daycare'
+  double? latitude;
+  double? longitude;
 
   DeliveryAddress({
     String? id,
@@ -36,13 +42,15 @@ class DeliveryAddress {
     this.postalCode = '1100',
     this.deliveryNotes = 'Ring doorbell twice, dogs might bark! 🐾',
     this.label = 'Home',
+    this.latitude,
+    this.longitude,
   }) : id = id ?? 'addr-${DateTime.now().microsecondsSinceEpoch}';
 
   bool get isEmpty =>
       recipientName.trim().isEmpty ||
       phoneNumber.trim().isEmpty ||
       streetAddress.trim().isEmpty ||
-      city.trim().isEmpty;
+      city.trim().isEmpty || latitude == null || longitude == null;
 
   String get fullAddress {
     final parts = [streetAddress.trim(), city.trim()]
@@ -59,6 +67,8 @@ class DeliveryAddress {
     String? postalCode,
     String? deliveryNotes,
     String? label,
+    double? latitude,
+    double? longitude,
   }) {
     return DeliveryAddress(
       id: id,
@@ -69,6 +79,8 @@ class DeliveryAddress {
       postalCode: postalCode ?? this.postalCode,
       deliveryNotes: deliveryNotes ?? this.deliveryNotes,
       label: label ?? this.label,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
     );
   }
 
@@ -81,6 +93,8 @@ class DeliveryAddress {
         postalCode: json['postalCode'] as String? ?? '',
         deliveryNotes: json['deliveryNotes'] as String? ?? '',
         label: json['label'] as String? ?? 'Home',
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
       );
 
   Map<String, dynamic> toJson({bool isDefault = false}) => {
@@ -93,6 +107,8 @@ class DeliveryAddress {
         'deliveryNotes': deliveryNotes,
         'label': label,
         'isDefault': isDefault,
+        'latitude': latitude,
+        'longitude': longitude,
       };
 }
 
@@ -1101,6 +1117,8 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
   late final TextEditingController _city;
   late final TextEditingController _notes;
   late bool _isDefault;
+  double? _latitude;
+  double? _longitude;
   static final List<String> _provinces = philippineLocalities.keys.toList();
 
   @override
@@ -1115,6 +1133,14 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
     _isDefault = widget.isNew
         ? false
         : savedDeliveryAddresses.indexOf(address!) == defaultDeliveryAddressIndex;
+    _latitude = widget.isNew ? null : address?.latitude;
+    _longitude = widget.isNew ? null : address?.longitude;
+    _street.addListener(_clearPinWhenAddressChanges);
+  }
+
+  void _clearPinWhenAddressChanges() {
+    if (_latitude == null && _longitude == null) return;
+    setState(() { _latitude = null; _longitude = null; });
   }
 
   @override
@@ -1124,6 +1150,7 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
     _street.dispose();
     _city.dispose();
     _notes.dispose();
+    _street.removeListener(_clearPinWhenAddressChanges);
     super.dispose();
   }
 
@@ -1142,6 +1169,8 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
     activeDeliveryAddress.postalCode = address.postalCode;
     activeDeliveryAddress.deliveryNotes = address.deliveryNotes;
     activeDeliveryAddress.label = 'Address';
+    activeDeliveryAddress.latitude = address.latitude;
+    activeDeliveryAddress.longitude = address.longitude;
     unawaited(appState.persistAccountData());
   }
 
@@ -1158,6 +1187,10 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
       showToast(context, 'Enter an 11-digit contact number');
       return;
     }
+    if (_latitude == null || _longitude == null) {
+      showToast(context, 'Pin the delivery address on the map before saving');
+      return;
+    }
 
     final saved = DeliveryAddress(
       id: widget.isNew ? null : widget.address!.id,
@@ -1167,6 +1200,8 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
       city: city,
       deliveryNotes: _notes.text.trim(),
       label: 'Address',
+      latitude: _latitude,
+      longitude: _longitude,
     );
     int index;
     if (widget.isNew) {
@@ -1187,6 +1222,8 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
       activeDeliveryAddress.postalCode = '';
       activeDeliveryAddress.deliveryNotes = saved.deliveryNotes;
       activeDeliveryAddress.label = 'Address';
+      activeDeliveryAddress.latitude = saved.latitude;
+      activeDeliveryAddress.longitude = saved.longitude;
     }
     widget.onSaved?.call();
     unawaited(appState.persistAccountData());
@@ -1229,8 +1266,23 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
             : province == 'Independent Cities'
                 ? city
                 : '$city, $province';
+        _latitude = null;
+        _longitude = null;
       });
     }
+  }
+
+  Future<void> _pinAddress() async {
+    final point = await Navigator.push<LatLng>(context, MaterialPageRoute(
+      builder: (_) => _AddressMapPickerPage(
+        initialPoint: _latitude != null && _longitude != null
+            ? LatLng(_latitude!, _longitude!) : null,
+      ),
+    ));
+    if (point != null && mounted) setState(() {
+      _latitude = point.latitude;
+      _longitude = point.longitude;
+    });
   }
 
   InputDecoration _decoration(String label, IconData icon, String hint) {
@@ -1307,6 +1359,78 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
             ),
           ),
           const SizedBox(height: 12),
+          const SizedBox(height: 4),
+          Material(
+            color: _latitude == null || _longitude == null
+                ? Theme.of(context).colorScheme.primaryContainer
+                : Theme.of(context).colorScheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: _pinAddress,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  children: [
+                    Icon(
+                      _latitude == null || _longitude == null
+                          ? Icons.add_location_alt_rounded
+                          : Icons.location_on_rounded,
+                      size: 28,
+                      color: _latitude == null || _longitude == null
+                          ? Theme.of(context).colorScheme.onPrimaryContainer
+                          : Theme.of(context).colorScheme.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _latitude == null || _longitude == null
+                                ? 'PIN DELIVERY LOCATION · REQUIRED'
+                                : 'DELIVERY LOCATION PINNED',
+                            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w900,
+                                  color: _latitude == null || _longitude == null
+                                      ? Theme.of(context).colorScheme.onPrimaryContainer
+                                      : Theme.of(context).colorScheme.onSecondaryContainer,
+                                ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _latitude == null || _longitude == null
+                                ? 'Tap here and place the pin on your exact address.'
+                                : 'Tap to adjust the pin on the map.',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: _latitude == null || _longitude == null
+                                      ? Theme.of(context).colorScheme.onPrimaryContainer
+                                      : Theme.of(context).colorScheme.onSecondaryContainer,
+                                ),
+                          ),
+                          if (_latitude != null && _longitude != null) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              '${_latitude!.toStringAsFixed(6)}, ${_longitude!.toStringAsFixed(6)}',
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(context).colorScheme.onSecondaryContainer,
+                                  ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(Icons.chevron_right_rounded,
+                        color: _latitude == null || _longitude == null
+                            ? Theme.of(context).colorScheme.onPrimaryContainer
+                            : Theme.of(context).colorScheme.onSecondaryContainer),
+                  ],
+                ),
+              ),
+            ),
+          ),
           TextField(controller: _notes, maxLines: 2,
               decoration: _decoration('Delivery Instructions for Rider',
                   Icons.sticky_note_2_outlined, 'Optional delivery notes')),
@@ -1327,6 +1451,99 @@ class _AddressEditorPageState extends State<_AddressEditorPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AddressMapPickerPage extends StatefulWidget {
+  final LatLng? initialPoint;
+  const _AddressMapPickerPage({this.initialPoint});
+
+  @override
+  State<_AddressMapPickerPage> createState() => _AddressMapPickerPageState();
+}
+
+class _AddressMapPickerPageState extends State<_AddressMapPickerPage> {
+  static const _defaultCenter = LatLng(14.5995, 120.9842);
+  late final MapController _mapController;
+  LatLng? _selected;
+  bool _locating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _mapController = MapController();
+    _selected = widget.initialPoint;
+  }
+
+  Future<void> _useCurrentLocation() async {
+    setState(() => _locating = true);
+    try {
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+        throw StateError('Allow location access or tap the map to pin the address.');
+      }
+      final position = await Geolocator.getCurrentPosition();
+      final point = LatLng(position.latitude, position.longitude);
+      if (!mounted) return;
+      setState(() => _selected = point);
+      _mapController.move(point, 17);
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.toString().replaceFirst('Bad state: ', ''))),
+      );
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pin delivery address')),
+      body: Stack(children: [
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: _selected ?? _defaultCenter,
+            initialZoom: _selected == null ? 12 : 17,
+            onTap: (_, point) => setState(() => _selected = point),
+          ),
+          children: [
+            TileLayer(urlTemplate: cartoTileUrlTemplate, userAgentPackageName: 'com.dailytail.app'),
+            if (_selected != null) MarkerLayer(markers: [Marker(
+              point: _selected!, width: 54, height: 54,
+              child: const Icon(Icons.location_pin, color: Colors.red, size: 52),
+            )]),
+            RichAttributionWidget(attributions: const [
+              TextSourceAttribution('© OpenStreetMap contributors'),
+              TextSourceAttribution('© CARTO'),
+            ]),
+          ],
+        ),
+        Positioned(right: 16, top: 16, child: FloatingActionButton.small(
+          heroTag: 'address_current_location',
+          onPressed: _locating ? null : _useCurrentLocation,
+          child: _locating ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.my_location),
+        )),
+        Positioned(left: 16, right: 16, bottom: 16, child: SafeArea(
+          child: Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(_selected == null ? 'Tap the map to place the address pin.' : 'Pin: ${_selected!.latitude.toStringAsFixed(6)}, ${_selected!.longitude.toStringAsFixed(6)}'),
+              const SizedBox(height: 10),
+              FilledButton(
+                onPressed: _selected == null ? null : () => Navigator.pop(context, _selected),
+                child: const Text('Use this location'),
+              ),
+            ],
+          ))),
+        )),
+      ]),
     );
   }
 }
@@ -3349,7 +3566,7 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
 
   Future<void> _confirmAndPlaceOrder() async {
     if (activeDeliveryAddress.isEmpty) {
-      showToast(context, 'Please add a delivery address first.');
+      showToast(context, 'Choose a saved address with a map pin, or add one and pin it first.');
       return;
     }
     final orderId = 'DT-${math.Random().nextInt(89999) + 10000}';
@@ -3408,6 +3625,8 @@ class _ConfirmPurchasePageState extends State<_ConfirmPurchasePage> {
           totalAmount: _grandTotal,
           paymentMethod: _paymentLabel,
           deliveryAddress: activeDeliveryAddress.fullAddress,
+          deliveryLatitude: activeDeliveryAddress.latitude!,
+          deliveryLongitude: activeDeliveryAddress.longitude!,
           buyerName: activeDeliveryAddress.recipientName,
           buyerPhone: activeDeliveryAddress.phoneNumber,
           deliveryInstructions: activeDeliveryAddress.deliveryNotes,

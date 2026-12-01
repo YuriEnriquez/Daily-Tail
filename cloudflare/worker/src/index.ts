@@ -740,6 +740,7 @@ async function getAdminOverview(
     portalStatsRow,
     recentLoginsResult,
     orderSummaryRow,
+    revenueTrendResult,
     pendingAppsRow,
   ] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(*) AS count FROM user_profiles`).first<{ count: number }>(),
@@ -769,8 +770,17 @@ async function getAdminOverview(
        LIMIT 8`,
     ).all<{ log_id: string; email: string; role: string; portal: string; logged_in_at: string }>(),
     env.DB.prepare(
-      `SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS total_sales FROM goodies_orders`,
+      `SELECT COUNT(*) AS order_count,
+              COALESCE(SUM(CASE WHEN status = 'successful_delivery' THEN total_amount ELSE 0 END), 0) AS total_sales
+       FROM goodies_orders`,
     ).first<{ order_count: number; total_sales: number }>(),
+    env.DB.prepare(
+      `SELECT date(created_at) AS day, COALESCE(SUM(total_amount), 0) AS revenue
+       FROM goodies_orders
+       WHERE status = 'successful_delivery' AND date(created_at) >= date('now', '-13 days')
+       GROUP BY date(created_at)
+       ORDER BY day ASC`,
+    ).all<{ day: string; revenue: number }>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS count FROM seller_applications WHERE status = 'pending'`,
     ).first<{ count: number }>(),
@@ -833,6 +843,10 @@ async function getAdminOverview(
       pendingApplications: pendingAppsRow?.count ?? 0,
     },
     categories: Array.from(categoryMap.entries()).map(([name, count]) => ({ name, count })),
+    revenueTrend: revenueTrendResult.results.map((row) => ({
+      day: row.day,
+      revenue: Number(row.revenue.toFixed(2)),
+    })),
     shops,
     recentLogins: recentLoginsResult.results.map((row) => ({
       id: row.log_id,
@@ -899,7 +913,8 @@ async function getSellerOverview(
       `SELECT COUNT(*) AS count FROM goodies_shop_messages WHERE shop_id = ?`,
     ).bind(targetShopId).first<{ count: number }>(),
     env.DB.prepare(
-      `SELECT COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS total_sales
+      `SELECT COUNT(*) AS order_count,
+              COALESCE(SUM(CASE WHEN status = 'successful_delivery' THEN total_amount ELSE 0 END), 0) AS total_sales
        FROM goodies_orders WHERE shop_id = ?`,
     ).bind(targetShopId).first<{ order_count: number; total_sales: number }>(),
   ]);
@@ -1234,7 +1249,8 @@ async function getSellerSales(
     createdAt: o.created_at,
   }));
 
-  const totalRevenue = orders.reduce((s, o) => s + o.totalAmount, 0);
+  const revenueOrders = orders.filter((o) => o.status === "successful_delivery");
+  const totalRevenue = revenueOrders.reduce((s, o) => s + o.totalAmount, 0);
   return json({
     summary: {
       totalRevenue: Number(totalRevenue.toFixed(2)),
@@ -1412,18 +1428,25 @@ async function createGoodiesOrder(
   const totalAmount = Number(payload.totalAmount ?? 0);
   const paymentMethod = String(payload.paymentMethod ?? "").trim();
   const deliveryAddress = String(payload.deliveryAddress ?? "").trim();
+  const deliveryLatitude = Number(payload.deliveryLatitude);
+  const deliveryLongitude = Number(payload.deliveryLongitude);
   const buyerName = String(payload.buyerName ?? claims.name ?? "").trim();
   const buyerPhone = String(payload.buyerPhone ?? "").trim().slice(0, 40);
   const deliveryInstructions = String(payload.deliveryInstructions ?? "").trim().slice(0, 1000);
   const trackingNumber = String(payload.trackingNumber ?? "").trim();
   const items = Array.isArray(payload.items) ? payload.items : [];
+  if (typeof payload.deliveryLatitude !== "number" || typeof payload.deliveryLongitude !== "number" ||
+      !Number.isFinite(deliveryLatitude) || !Number.isFinite(deliveryLongitude) ||
+      deliveryLatitude < -90 || deliveryLatitude > 90 || deliveryLongitude < -180 || deliveryLongitude > 180) {
+    return json({ error: "Pin a valid delivery location before placing the order." }, 400, origin);
+  }
 
   await env.DB.prepare(
     `INSERT INTO goodies_orders (
        order_id, firebase_uid, buyer_email, buyer_name, buyer_phone, shop_id, seller_name,
        status, subtotal, shipping_fee, discount, total_amount, payment_method,
-       delivery_address, delivery_instructions, tracking_number
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?)
+       delivery_address, delivery_instructions, tracking_number, delivery_latitude, delivery_longitude
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(order_id) DO NOTHING`,
   ).bind(
     orderId,
@@ -1441,6 +1464,8 @@ async function createGoodiesOrder(
     deliveryAddress,
     deliveryInstructions,
     trackingNumber,
+    deliveryLatitude,
+    deliveryLongitude,
   ).run();
 
   for (let i = 0; i < items.length; i++) {
@@ -1651,7 +1676,8 @@ async function getAdminSellers(
       `SELECT product_id, rating FROM goodies_product_reviews`,
     ).all<{ product_id: string; rating: number }>(),
     env.DB.prepare(
-      `SELECT shop_id, COUNT(*) AS order_count, COALESCE(SUM(total_amount), 0) AS total_sales
+      `SELECT shop_id, COUNT(*) AS order_count,
+              COALESCE(SUM(CASE WHEN status = 'successful_delivery' THEN total_amount ELSE 0 END), 0) AS total_sales
        FROM goodies_orders GROUP BY shop_id`,
     ).all<{ shop_id: string; order_count: number; total_sales: number }>(),
     env.DB.prepare(
@@ -1789,12 +1815,13 @@ async function getAdminSales(
     createdAt: o.created_at,
   }));
 
-  const totalRevenue = orders.reduce((s, o) => s + o.totalAmount, 0);
+  const revenueOrders = orders.filter((o) => o.status === "successful_delivery");
+  const totalRevenue = revenueOrders.reduce((s, o) => s + o.totalAmount, 0);
   return json({
     summary: {
       totalRevenue: Number(totalRevenue.toFixed(2)),
       totalOrders: orders.length,
-      avgOrderValue: orders.length > 0 ? Number((totalRevenue / orders.length).toFixed(2)) : 0,
+      avgOrderValue: revenueOrders.length > 0 ? Number((totalRevenue / revenueOrders.length).toFixed(2)) : 0,
       processingCount: orders.filter((o) => o.status === "processing").length,
       deliveringCount: orders.filter((o) => ["ready_for_delivery", "out_for_delivery"].includes(o.status)).length,
       deliveredCount: orders.filter((o) => o.status === "successful_delivery").length,
@@ -1913,7 +1940,7 @@ async function assignDeliveryDriver(request: Request, env: Env, claims: Firebase
 }
 
 async function getDriverDeliveries(env: Env, claims: FirebaseClaims, origin: string | null): Promise<Response> {
-  const rows = await env.DB.prepare(`SELECT order_id AS id, buyer_name AS buyerName, buyer_phone AS buyerPhone, delivery_address AS address, delivery_instructions AS instructions, payment_method AS paymentMethod, status, delivery_driver_name AS driverName, delivery_cancel_reason AS cancelReason, delivery_proof_url AS proof, created_at AS createdAt FROM goodies_orders WHERE delivery_driver_uid = ? ORDER BY created_at DESC LIMIT 300`).bind(claims.sub!).all<Record<string, any>>();
+  const rows = await env.DB.prepare(`SELECT order_id AS id, buyer_name AS buyerName, buyer_phone AS buyerPhone, delivery_address AS address, delivery_latitude AS latitude, delivery_longitude AS longitude, delivery_instructions AS instructions, payment_method AS paymentMethod, status, delivery_driver_name AS driverName, delivery_cancel_reason AS cancelReason, delivery_proof_url AS proof, created_at AS createdAt FROM goodies_orders WHERE delivery_driver_uid = ? ORDER BY created_at DESC LIMIT 300`).bind(claims.sub!).all<Record<string, any>>();
   const ids = rows.results.map((r) => r.id);
   const itemRows = ids.length ? await env.DB.prepare(`SELECT order_id AS orderId, product_id AS sku, product_name AS name, quantity FROM goodies_order_items WHERE order_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<Record<string, any>>() : { results: [] as Record<string, any>[] };
   const items = new Map<string, any[]>();
@@ -1930,8 +1957,40 @@ async function startAssignedDelivery(request: Request, env: Env, claims: Firebas
   const body = await request.json() as Record<string, unknown>;
   const orderId = String(body.orderId ?? "").trim();
   if (!orderId) return json({ error: "Order id is required." }, 400, origin);
+  const assignedOrder = await env.DB.prepare(
+    `SELECT status FROM goodies_orders WHERE order_id = ? AND delivery_driver_uid = ?`,
+  ).bind(orderId, claims.sub!).first<{ status: string }>();
+  if (!assignedOrder) {
+    return json({ error: "This order is not assigned to your rider account." }, 409, origin);
+  }
+  // Starting a shift already moves all assigned orders to out_for_delivery.
+  // Treat tapping an individual order afterward as opening/continuing it.
+  if (assignedOrder.status === "out_for_delivery") {
+    return json({ orderId, status: "out_for_delivery", alreadyStarted: true }, 200, origin);
+  }
+  if (assignedOrder.status !== "ready_for_delivery") {
+    return json({
+      error: `This assigned order cannot start from its current status (${assignedOrder.status}).`,
+      status: assignedOrder.status,
+    }, 409, origin);
+  }
   const result = await env.DB.prepare(`UPDATE goodies_orders SET status = 'out_for_delivery', updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND delivery_driver_uid = ? AND status = 'ready_for_delivery'`).bind(orderId, claims.sub!).run();
-  if (!result.meta.changes) return json({ error: "This order is not ready or assigned to this rider." }, 409, origin);
+  if (!result.meta.changes) {
+    // Another request (for example, Start shift) may have advanced it after
+    // the read above. Re-read and accept that same valid state transition.
+    const latest = await env.DB.prepare(
+      `SELECT status FROM goodies_orders WHERE order_id = ? AND delivery_driver_uid = ?`,
+    ).bind(orderId, claims.sub!).first<{ status: string }>();
+    if (latest?.status === "out_for_delivery") {
+      return json({ orderId, status: "out_for_delivery", alreadyStarted: true }, 200, origin);
+    }
+    return json({
+      error: latest
+        ? `This assigned order cannot start from its current status (${latest.status}).`
+        : "This order is not assigned to your rider account.",
+      ...(latest ? { status: latest.status } : {}),
+    }, 409, origin);
+  }
   return json({ orderId, status: "out_for_delivery" }, 200, origin);
 }
 
@@ -2235,18 +2294,21 @@ async function syncUserData(request: Request, env: Env, claims: FirebaseClaims, 
       .bind(uid, ...events.map((e: any) => String(e.id))));
   for (const [index, address] of addresses.entries()) {
     statements.push(env.DB.prepare(`
-      INSERT INTO user_saved_addresses(firebase_uid,address_id,recipient_name,phone_number,street_address,city,postal_code,delivery_notes,label,is_default)
-      VALUES(?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO user_saved_addresses(firebase_uid,address_id,recipient_name,phone_number,street_address,city,postal_code,delivery_notes,label,is_default,latitude,longitude)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(firebase_uid,address_id) DO UPDATE SET
         recipient_name=excluded.recipient_name,phone_number=excluded.phone_number,
         street_address=excluded.street_address,city=excluded.city,postal_code=excluded.postal_code,
         delivery_notes=excluded.delivery_notes,label=excluded.label,is_default=excluded.is_default,
+        latitude=excluded.latitude,longitude=excluded.longitude,
         updated_at=CURRENT_TIMESTAMP
     `).bind(uid, String(address.id ?? `address-${index}`), String(address.recipientName ?? "").slice(0, 100),
       String(address.phoneNumber ?? "").slice(0, 30), String(address.streetAddress ?? "").slice(0, 300),
       String(address.city ?? "").slice(0, 120), String(address.postalCode ?? "").slice(0, 20),
       String(address.deliveryNotes ?? "").slice(0, 500), String(address.label ?? "Home").slice(0, 40),
-      address.isDefault === true ? 1 : 0));
+      address.isDefault === true ? 1 : 0,
+      typeof address.latitude === "number" && Number.isFinite(address.latitude) && Math.abs(address.latitude) <= 90 ? address.latitude : null,
+      typeof address.longitude === "number" && Number.isFinite(address.longitude) && Math.abs(address.longitude) <= 180 ? address.longitude : null));
   }
   for (const raw of legacyOrders) {
     if (!raw || typeof raw !== "object") continue;
@@ -2256,8 +2318,8 @@ async function syncUserData(request: Request, env: Env, claims: FirebaseClaims, 
     const allowed = new Set(["processing", "confirmed", "packed", "shipped", "ready_for_delivery", "out_for_delivery", "successful_delivery", "unsuccessful_delivery", "cancelled"]);
     const status = allowed.has(String(order.status)) ? String(order.status) : "processing";
     const shopId = String(order.shopId ?? "daily-tail-haven").slice(0, 120);
-    statements.push(env.DB.prepare(`INSERT INTO goodies_orders(order_id,firebase_uid,buyer_email,buyer_name,buyer_phone,shop_id,seller_name,status,subtotal,shipping_fee,discount,total_amount,payment_method,delivery_address,delivery_instructions,tracking_number,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(order_id) DO NOTHING`)
-      .bind(orderId, uid, String(claims.email ?? ""), String(order.buyerName ?? ""), String(order.buyerPhone ?? ""), shopId, String(order.sellerName ?? "Goodies seller"), status, Number(order.subtotal ?? 0), Number(order.shippingFee ?? 0), Number(order.discount ?? 0), Number(order.totalAmount ?? 0), String(order.paymentMethod ?? ""), String(order.deliveryAddress ?? ""), String(order.deliveryInstructions ?? ""), String(order.trackingNumber ?? ""), String(order.createdAt ?? new Date().toISOString())));
+    statements.push(env.DB.prepare(`INSERT INTO goodies_orders(order_id,firebase_uid,buyer_email,buyer_name,buyer_phone,shop_id,seller_name,status,subtotal,shipping_fee,discount,total_amount,payment_method,delivery_address,delivery_instructions,tracking_number,delivery_latitude,delivery_longitude,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(order_id) DO NOTHING`)
+      .bind(orderId, uid, String(claims.email ?? ""), String(order.buyerName ?? ""), String(order.buyerPhone ?? ""), shopId, String(order.sellerName ?? "Goodies seller"), status, Number(order.subtotal ?? 0), Number(order.shippingFee ?? 0), Number(order.discount ?? 0), Number(order.totalAmount ?? 0), String(order.paymentMethod ?? ""), String(order.deliveryAddress ?? ""), String(order.deliveryInstructions ?? ""), String(order.trackingNumber ?? ""), Number.isFinite(Number(order.deliveryLatitude)) ? Number(order.deliveryLatitude) : null, Number.isFinite(Number(order.deliveryLongitude)) ? Number(order.deliveryLongitude) : null, String(order.createdAt ?? new Date().toISOString())));
     const items = Array.isArray(order.items) ? order.items.slice(0, 20) : [];
     for (const [index, rawItem] of items.entries()) {
       if (!rawItem || typeof rawItem !== "object") continue;
@@ -2297,8 +2359,8 @@ async function loadUserData(env: Env, claims: FirebaseClaims, origin: string | n
     env.DB.prepare("SELECT reminder_id AS id,kind,title,pet_name AS pet,due_at AS due,repeat_days AS repeatDays,repeat_minutes AS repeatMinutes,reminder_mode AS reminderMode,sound_name AS soundName,volume_level AS volumeLevel,alarm,notes,last_done AS lastDone FROM user_reminders WHERE firebase_uid = ? ORDER BY due_at").bind(uid).all(),
     env.DB.prepare("SELECT event_id AS id,event_date AS date,title,kind,event_time AS time,pet_name AS pet FROM user_calendar_events WHERE firebase_uid = ? ORDER BY event_date").bind(uid).all(),
     env.DB.prepare("SELECT appointments,activities,birthdays,trusted_vet_name AS trustedVetName,trusted_vet_phone AS trustedVetPhone,default_reminder_mode AS defaultReminderMode,default_alert_volume AS defaultAlertVolume,default_alert_sound AS defaultAlertSound,seller_message_notifications AS sellerMessageNotifications FROM user_reminder_preferences WHERE firebase_uid = ?").bind(uid).first(),
-    env.DB.prepare("SELECT address_id AS id,recipient_name AS recipientName,phone_number AS phoneNumber,street_address AS streetAddress,city,postal_code AS postalCode,delivery_notes AS deliveryNotes,label,is_default AS isDefault FROM user_saved_addresses WHERE firebase_uid = ? ORDER BY is_default DESC, created_at ASC").bind(uid).all(),
-    env.DB.prepare("SELECT order_id AS id,buyer_name AS buyerName,buyer_email AS buyerEmail,buyer_phone AS buyerPhone,shop_id AS shopId,seller_name AS sellerName,status,subtotal,shipping_fee AS shippingFee,discount,total_amount AS totalAmount,payment_method AS paymentMethod,payment_status AS paymentStatus,delivery_address AS deliveryAddress,delivery_instructions AS deliveryInstructions,tracking_number AS trackingNumber,delivery_driver_uid AS deliveryDriverUid,delivery_driver_name AS deliveryDriverName,delivery_cancel_reason AS deliveryCancelReason,delivery_proof_url AS deliveryProofUrl,created_at AS createdAt FROM goodies_orders WHERE firebase_uid = ? ORDER BY created_at DESC LIMIT 300").bind(uid).all(),
+    env.DB.prepare("SELECT address_id AS id,recipient_name AS recipientName,phone_number AS phoneNumber,street_address AS streetAddress,city,postal_code AS postalCode,delivery_notes AS deliveryNotes,label,is_default AS isDefault,latitude,longitude FROM user_saved_addresses WHERE firebase_uid = ? ORDER BY is_default DESC, created_at ASC").bind(uid).all(),
+    env.DB.prepare("SELECT order_id AS id,buyer_name AS buyerName,buyer_email AS buyerEmail,buyer_phone AS buyerPhone,shop_id AS shopId,seller_name AS sellerName,status,subtotal,shipping_fee AS shippingFee,discount,total_amount AS totalAmount,payment_method AS paymentMethod,payment_status AS paymentStatus,delivery_address AS deliveryAddress,delivery_latitude AS deliveryLatitude,delivery_longitude AS deliveryLongitude,delivery_instructions AS deliveryInstructions,tracking_number AS trackingNumber,delivery_driver_uid AS deliveryDriverUid,delivery_driver_name AS deliveryDriverName,delivery_cancel_reason AS deliveryCancelReason,delivery_proof_url AS deliveryProofUrl,created_at AS createdAt FROM goodies_orders WHERE firebase_uid = ? ORDER BY created_at DESC LIMIT 300").bind(uid).all(),
   ]);
   const orderRows = orders.results as Array<Record<string, any>>;
   const orderItems = orderRows.length

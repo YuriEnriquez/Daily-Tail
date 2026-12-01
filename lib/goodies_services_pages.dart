@@ -102,6 +102,8 @@ class GoodiesOrder {
         streetAddress: json['deliveryAddress'] as String? ?? '',
         city: '',
         deliveryNotes: json['deliveryInstructions'] as String? ?? '',
+        latitude: (json['deliveryLatitude'] as num?)?.toDouble(),
+        longitude: (json['deliveryLongitude'] as num?)?.toDouble(),
       ),
       courierName: json['deliveryDriverName'] as String? ?? 'Daily Tail Express',
       trackingNumber: json['trackingNumber'] as String? ?? '',
@@ -2643,6 +2645,97 @@ class _GoodiesSavedAddressesPage extends StatefulWidget {
 
 class _GoodiesSavedAddressesPageState
     extends State<_GoodiesSavedAddressesPage> {
+  bool _isActiveAddress(DeliveryAddress address) =>
+      activeDeliveryAddress.recipientName == address.recipientName &&
+      activeDeliveryAddress.phoneNumber == address.phoneNumber &&
+      activeDeliveryAddress.streetAddress == address.streetAddress &&
+      activeDeliveryAddress.city == address.city;
+
+  Future<void> _deleteAddress(DeliveryAddress address) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete saved address?'),
+        content: Text('Remove ${address.fullAddress} from your saved addresses?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep address'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final index = savedDeliveryAddresses.indexOf(address);
+    if (index < 0) return;
+    final wasActive = _isActiveAddress(address);
+
+    setState(() {
+      savedDeliveryAddresses.removeAt(index);
+
+      if (defaultDeliveryAddressIndex == index) {
+        defaultDeliveryAddressIndex = savedDeliveryAddresses.isEmpty
+            ? -1
+            : (index < savedDeliveryAddresses.length
+                ? index
+                : savedDeliveryAddresses.length - 1);
+      } else if (defaultDeliveryAddressIndex > index) {
+        defaultDeliveryAddressIndex--;
+      }
+
+      if (savedDeliveryAddresses.isEmpty) {
+        defaultDeliveryAddressIndex = -1;
+        selectedDeliveryAddressIndex = -1;
+        if (wasActive) {
+          activeDeliveryAddress
+            ..recipientName = ''
+            ..phoneNumber = ''
+            ..streetAddress = ''
+            ..city = ''
+            ..postalCode = ''
+            ..deliveryNotes = ''
+            ..latitude = null
+            ..longitude = null;
+        }
+      } else {
+        if (selectedDeliveryAddressIndex > index) {
+          selectedDeliveryAddressIndex--;
+        } else if (selectedDeliveryAddressIndex == index || wasActive) {
+          selectedDeliveryAddressIndex = defaultDeliveryAddressIndex >= 0
+              ? defaultDeliveryAddressIndex
+              : 0;
+        }
+
+        if (wasActive) {
+          final replacementIndex = defaultDeliveryAddressIndex >= 0
+              ? defaultDeliveryAddressIndex
+              : 0;
+          final replacement = savedDeliveryAddresses[replacementIndex];
+          selectedDeliveryAddressIndex = replacementIndex;
+          activeDeliveryAddress
+            ..recipientName = replacement.recipientName
+            ..phoneNumber = replacement.phoneNumber
+            ..streetAddress = replacement.streetAddress
+            ..city = replacement.city
+            ..postalCode = replacement.postalCode
+            ..deliveryNotes = replacement.deliveryNotes
+            ..label = replacement.label
+            ..latitude = replacement.latitude
+            ..longitude = replacement.longitude;
+        }
+      }
+    });
+
+    unawaited(appState.persistAccountData());
+    widget.onSelected?.call();
+    showToast(context, 'Address deleted');
+  }
+
   void _openAddressEditor({DeliveryAddress? address, required bool isNew}) {
     Navigator.push(
       context,
@@ -2673,6 +2766,8 @@ class _GoodiesSavedAddressesPageState
       activeDeliveryAddress.postalCode = addr.postalCode;
       activeDeliveryAddress.deliveryNotes = addr.deliveryNotes;
       activeDeliveryAddress.label = 'Address';
+      activeDeliveryAddress.latitude = addr.latitude;
+      activeDeliveryAddress.longitude = addr.longitude;
     });
     unawaited(appState.persistAccountData());
     widget.onSelected?.call();
@@ -2781,7 +2876,9 @@ class _GoodiesSavedAddressesPageState
                     addr.streetAddress == activeDeliveryAddress.streetAddress;
 
             return InkWell(
-              onTap: () => _selectAddress(addr, idx),
+              onTap: () => addr.latitude == null || addr.longitude == null
+                  ? _openAddressEditor(address: addr, isNew: false)
+                  : _selectAddress(addr, idx),
               borderRadius: BorderRadius.circular(12),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
@@ -2829,6 +2926,18 @@ class _GoodiesSavedAddressesPageState
                               ],
                             ),
                           ),
+                          if (addr.latitude == null || addr.longitude == null)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 3),
+                              child: Text(
+                                'Map pin required · tap to add it',
+                                style: TextStyle(
+                                  color: Colors.deepOrange,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
                           const SizedBox(height: 3),
                           Text(
                             addr.recipientName,
@@ -2840,12 +2949,24 @@ class _GoodiesSavedAddressesPageState
                         ],
                       ),
                     ),
-                    IconButton(
-                      icon: Icon(Icons.edit_outlined, size: 18, color: isDark ? Colors.white70 : AppColors.ink),
-                      tooltip: 'Edit address',
-                      onPressed: () => _openAddressEditor(address: addr, isNew: false),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.edit_outlined, size: 18, color: isDark ? Colors.white70 : AppColors.ink),
+                          tooltip: 'Edit address',
+                          onPressed: () => _openAddressEditor(address: addr, isNew: false),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Colors.redAccent),
+                          tooltip: 'Delete address',
+                          onPressed: () => _deleteAddress(addr),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                        ),
+                      ],
                     ),
                   ],
                 ),
